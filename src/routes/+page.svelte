@@ -780,8 +780,6 @@
           const shortTitle = item.title.length > 35 ? item.title.substring(0, 35) + "..." : item.title;
           if (payload.speed === "Existente" || payload.filename?.includes("omitida")) {
             showToast(`ℹ️ Pista ya existente en tu biblioteca (omitida): ${shortTitle}`);
-          } else if (payload.speed === "Reemplazo" || payload.filename?.includes("reemplazo")) {
-            showToast(`✓ Descarga completada (reemplazo automático): ${shortTitle}`);
           } else {
             showToast(`✓ Descarga completada: ${shortTitle}`);
           }
@@ -1620,11 +1618,6 @@
                     </div>
                   {:else if item.status === "finished"}
                     <div class="flex items-center gap-1.5">
-                      {#if item.speed === "Reemplazo"}
-                        <span class="text-[10px] text-amber-300 font-mono bg-amber-950/60 border border-amber-800/80 px-2 py-0.5 rounded flex items-center gap-1" title="Se descargó una versión alternativa activa de YouTube">
-                          🔄 Reemplazo
-                        </span>
-                      {/if}
                       {#if item.outputPath === "~/navidrome/music"}
                         <span class="text-[10px] text-emerald-400 font-mono bg-emerald-950/40 border border-emerald-800/60 px-2 py-0.5 rounded">
                           Navidrome PC

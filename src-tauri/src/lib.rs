@@ -767,7 +767,7 @@ fn execute_ytdlp_with_fallback(
     app: AppHandle,
     download_id: String,
     clean_url: String,
-    track_title: Option<String>,
+    _track_title: Option<String>,
     resolved_output_dir: String,
     mode: String,
     quality: String,
@@ -950,144 +950,20 @@ fn execute_ytdlp_with_fallback(
     }
 
     let status = child.wait();
-    let mut success = status.as_ref().map(|s| s.success()).unwrap_or(false);
-    let mut used_fallback = false;
-    let mut last_stderr = stderr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+    let success = status.as_ref().map(|s| s.success()).unwrap_or(false);
+    let last_stderr = stderr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
 
-    // 2. Si falló: Intentar AUTO-FALLBACK buscando el título en YouTube
-    if !success {
-        if let Some(ref raw_title) = track_title {
-            let clean_t = raw_title.replace('"', "").replace('\'', "").trim().to_string();
-            if !clean_t.is_empty() && clean_t != "Sin título" {
-                let _ = app.emit(
-                    "download-progress",
-                    DownloadProgress {
-                        id: download_id.clone(),
-                        percent: 10.0,
-                        speed: "Buscando...".into(),
-                        eta: "".into(),
-                        status: "downloading".into(),
-                        filename: Some("Buscando alternativa activa en YouTube...".into()),
-                        output_path: None,
-                    },
-                );
-
-                let fallback_query = format!("ytsearch1:{} audio", clean_t);
-                let mut fb_cmd = build_command(&fallback_query, true);
-
-                if let Ok(mut fb_child) = fb_cmd.spawn() {
-                    let fb_stderr_handle = if let Some(fb_err) = fb_child.stderr.take() {
-                        Some(std::thread::spawn(move || {
-                            let reader = BufReader::new(fb_err);
-                            reader.lines().map_while(Result::ok).collect::<Vec<String>>().join("\n")
-                        }))
-                    } else {
-                        None
-                    };
-
-                    if let Some(fb_stdout) = fb_child.stdout.take() {
-                        let reader = BufReader::new(fb_stdout);
-                        for line in reader.lines().map_while(Result::ok) {
-                            if line.contains("has already been downloaded") || line.contains("already in target format") {
-                                already_downloaded = true;
-                                if let Some(idx) = line.find("[download] ") {
-                                    let rest = &line[idx + 11..];
-                                    if let Some(end_idx) = rest.find(" has already been downloaded") {
-                                        final_file = Some(rest[..end_idx].trim().to_string());
-                                    }
-                                }
-                            } else if line.contains("[download] Destination:") {
-                                let parts: Vec<&str> = line.split("[download] Destination:").collect();
-                                if parts.len() > 1 {
-                                    final_file = Some(parts[1].trim().to_string());
-                                }
-                            } else if line.contains("[Merger] Merging formats into") {
-                                let parts: Vec<&str> = line.split("[Merger] Merging formats into").collect();
-                                if parts.len() > 1 {
-                                    let f = parts[1].trim().trim_matches('"').to_string();
-                                    final_file = Some(f);
-                                }
-                            } else if line.starts_with("[download]") {
-                                let parts: Vec<&str> = line.split_whitespace().collect();
-                                let mut percent = 0.0;
-                                let mut speed = String::new();
-                                let mut eta = String::new();
-
-                                for (i, p) in parts.iter().enumerate() {
-                                    if p.ends_with('%') {
-                                        if let Ok(val) = p.trim_end_matches('%').parse::<f32>() {
-                                            percent = val;
-                                        }
-                                    }
-                                    if *p == "at" && i + 1 < parts.len() {
-                                        speed = parts[i + 1].to_string();
-                                    }
-                                    if *p == "ETA" && i + 1 < parts.len() {
-                                        eta = parts[i + 1].to_string();
-                                    }
-                                }
-
-                                let _ = app.emit(
-                                    "download-progress",
-                                    DownloadProgress {
-                                        id: download_id.clone(),
-                                        percent,
-                                        speed,
-                                        eta,
-                                        status: "downloading".into(),
-                                        filename: Some("Descargando reemplazo...".into()),
-                                        output_path: None,
-                                    },
-                                );
-                            } else if line.starts_with("[ExtractAudio]") || line.starts_with("[Merger]") {
-                                let _ = app.emit(
-                                    "download-progress",
-                                    DownloadProgress {
-                                        id: download_id.clone(),
-                                        percent: 99.0,
-                                        speed: "".into(),
-                                        eta: "".into(),
-                                        status: "processing".into(),
-                                        filename: None,
-                                        output_path: None,
-                                    },
-                                );
-                            }
-                        }
-                    }
-
-                    if let Ok(fb_stat) = fb_child.wait() {
-                        if fb_stat.success() {
-                            success = true;
-                            used_fallback = true;
-                        } else if let Some(fb_h) = fb_stderr_handle {
-                            if let Ok(err_txt) = fb_h.join() {
-                                if !err_txt.is_empty() {
-                                    last_stderr = err_txt;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // 3. Emitir resultado final
+    // 2. Emitir resultado final
     if success {
         let out_target = final_file.unwrap_or(resolved_output_dir);
         let speed_label = if already_downloaded {
             "Existente".to_string()
-        } else if used_fallback {
-            "Reemplazo".to_string()
         } else {
             "".to_string()
         };
 
         let filename_label = if already_downloaded {
             Some("Pista ya existente (omitida)".to_string())
-        } else if used_fallback {
-            Some("Descargada (reemplazo automático encontrado)".to_string())
         } else {
             None
         };
