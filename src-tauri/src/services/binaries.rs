@@ -369,7 +369,7 @@ pub fn get_browser_cookie_arg() -> Option<String> {
                 return Some(browser.to_string());
             }
         }
-        return None;
+        None
     }
 
     #[cfg(all(
