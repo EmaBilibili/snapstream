@@ -1,6 +1,6 @@
 [package]
 name = "snapstream"
-version = "0.2.1"
+version = "0.2.2"
 description = "Cross-platform media downloader and remote music manager"
 authors = ["EmaBilibili"]
 edition = "2021"

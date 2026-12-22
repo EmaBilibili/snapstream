@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use tauri::AppHandle;
 use tokio::net::TcpListener;
 
@@ -160,6 +160,7 @@ pub fn start_embedded_server(app: AppHandle, state: AppState) {
                         });
 
                         let conn = http1::Builder::new()
+                            .timer(TokioTimer::new())
                             .header_read_timeout(Duration::from_secs(15))
                             .keep_alive(true)
                             .serve_connection(io, service);
@@ -175,4 +176,54 @@ pub fn start_embedded_server(app: AppHandle, state: AppState) {
 
         state.set_server_running(false);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http_body_util::Full;
+    use hyper::Response;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+    use tokio_util::bytes::Bytes;
+
+    #[tokio::test]
+    async fn http1_builder_with_tokio_timer_serves_ping_without_panic() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server_task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let io = TokioIo::new(stream);
+            let service = service_fn(|_req| async {
+                Ok::<_, std::convert::Infallible>(
+                    Response::builder()
+                        .status(200)
+                        .body(Full::new(Bytes::from_static(b"ok")))
+                        .unwrap(),
+                )
+            });
+
+            let _ = http1::Builder::new()
+                .timer(TokioTimer::new())
+                .header_read_timeout(Duration::from_secs(5))
+                .keep_alive(true)
+                .serve_connection(io, service)
+                .await;
+        });
+
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        client
+            .write_all(b"GET /api/ping HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut resp = String::new();
+        client.read_to_string(&mut resp).await.unwrap();
+        server_task.await.unwrap();
+
+        assert!(
+            resp.starts_with("HTTP/1.1 200 OK"),
+            "unexpected response: {resp}"
+        );
+    }
 }
