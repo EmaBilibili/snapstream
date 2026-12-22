@@ -6,8 +6,6 @@
   "permissions": [
     "core:default",
     "opener:default",
-    "dialog:default",
-    "fs:default",
-    "process:default"
+    "dialog:default"
   ]
 }

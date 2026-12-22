@@ -1,0 +1,977 @@
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
+use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::process::Command;
+
+use crate::config::{
+    MAX_PLAYLIST_ENTRIES, MAX_SEARCH_RESULTS, PROGRESS_THROTTLE_MS, YTDLP_DOWNLOAD_TIMEOUT_SECS,
+    YTDLP_INFO_TIMEOUT_SECS, YTDLP_SEARCH_TIMEOUT_SECS,
+};
+use crate::error::{AppError, AppResult};
+use crate::models::{DownloadProgress, MediaMetadata, PlaylistEntry, SearchResult};
+use crate::platform::process::{configure_tokio_command, kill_process_tree, JobObjectGuard};
+use crate::services::binaries::{find_ytdlp, get_browser_cookie_arg, has_node_runtime};
+use crate::services::metadata::extract_og_metadata;
+use crate::services::security::{
+    is_explicit_playlist_url, is_private_youtube_playlist, is_youtube_host, normalize_social_url,
+    validate_audio_format, validate_media_url,
+};
+use crate::state::{ActiveDownloadHandle, AppState};
+
+#[derive(Debug, PartialEq)]
+pub enum ParsedYtdlpLine {
+    Destination(String),
+    AlreadyDownloaded(Option<String>),
+    Progress {
+        percent: f32,
+        speed: String,
+        eta: String,
+    },
+    Processing,
+    Other,
+}
+
+/// Parses a single stdout line emitted by `yt-dlp --newline`.
+pub fn parse_ytdlp_line(line: &str) -> ParsedYtdlpLine {
+    let trimmed = line.trim();
+
+    if let Some(rest) = trimmed.strip_prefix("[ExtractAudio] Destination:") {
+        let dest = rest.trim().trim_matches('"').to_string();
+        if !dest.is_empty() {
+            return ParsedYtdlpLine::Destination(dest);
+        }
+        return ParsedYtdlpLine::Processing;
+    }
+
+    if let Some(rest) = trimmed.strip_prefix("[Merger] Merging formats into") {
+        let dest = rest.trim().trim_matches('"').to_string();
+        if !dest.is_empty() {
+            return ParsedYtdlpLine::Destination(dest);
+        }
+        return ParsedYtdlpLine::Processing;
+    }
+
+    if trimmed.contains("has already been downloaded")
+        || trimmed.contains("already in target format")
+    {
+        let file = trimmed.find("[download] ").and_then(|idx| {
+            let rest = &trimmed[idx + 11..];
+            rest.find(" has already been downloaded")
+                .map(|end_idx| rest[..end_idx].trim().to_string())
+        });
+        return ParsedYtdlpLine::AlreadyDownloaded(file);
+    }
+
+    if let Some(idx) = trimmed.find("[download] Destination:") {
+        let dest = trimmed[idx + "[download] Destination:".len()..].trim();
+        if !dest.is_empty() {
+            return ParsedYtdlpLine::Destination(dest.to_string());
+        }
+    }
+
+    if trimmed.starts_with("[download]") {
+        let parts: Vec<&str> = trimmed.split_whitespace().collect();
+        let mut percent = None;
+        let mut speed = String::new();
+        let mut eta = String::new();
+
+        for (i, p) in parts.iter().enumerate() {
+            if let Some(num) = p.strip_suffix('%') {
+                if let Ok(val) = num.parse::<f32>() {
+                    percent = Some(val.clamp(0.0, 100.0));
+                }
+            } else if *p == "at" && i + 1 < parts.len() {
+                speed = parts[i + 1].to_string();
+            } else if *p == "ETA" && i + 1 < parts.len() {
+                eta = parts[i + 1].to_string();
+            }
+        }
+
+        if let Some(p) = percent {
+            return ParsedYtdlpLine::Progress {
+                percent: p,
+                speed,
+                eta,
+            };
+        }
+    }
+
+    if trimmed.starts_with("[ExtractAudio]")
+        || trimmed.starts_with("[Merger]")
+        || trimmed.starts_with("[EmbedThumbnail]")
+        || trimmed.starts_with("[Metadata]")
+        || trimmed.starts_with("[SponsorBlock]")
+    {
+        return ParsedYtdlpLine::Processing;
+    }
+
+    ParsedYtdlpLine::Other
+}
+
+/// Decodes raw stdout/stderr bytes lossily (handles Windows CP1252 / Latin-1 without aborting).
+pub fn decode_lossy_line(bytes: &[u8]) -> String {
+    let mut end = bytes.len();
+    while end > 0 && (bytes[end - 1] == b'\n' || bytes[end - 1] == b'\r') {
+        end -= 1;
+    }
+    String::from_utf8_lossy(&bytes[..end]).into_owned()
+}
+
+pub fn format_duration_string(seconds: Option<f64>) -> Option<String> {
+    let secs = seconds?;
+    if !secs.is_finite() || secs < 0.0 {
+        return None;
+    }
+    let total = secs.round() as u64;
+    let h = total / 3600;
+    let m = (total % 3600) / 60;
+    let s = total % 60;
+    if h > 0 {
+        Some(format!("{h}:{m:02}:{s:02}"))
+    } else {
+        Some(format!("{m}:{s:02}"))
+    }
+}
+
+fn require_ytdlp(state: &AppState) -> AppResult<PathBuf> {
+    find_ytdlp(state.app_data_dir.as_deref(), state.resource_dir.as_deref()).ok_or_else(|| {
+        AppError::NotFound(
+            "yt-dlp no está disponible. Usa el botón de actualizar yt-dlp en la configuración."
+                .to_string(),
+        )
+    })
+}
+
+async fn run_ytdlp_capture(
+    ytdlp_path: &Path,
+    args: &[String],
+    timeout_secs: u64,
+) -> AppResult<(bool, Vec<u8>, Vec<u8>)> {
+    let mut cmd = Command::new(ytdlp_path);
+    cmd.args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    configure_tokio_command(&mut cmd);
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| AppError::Process(format!("Error iniciando yt-dlp: {e}")))?;
+
+    let pid = child.id();
+    let _job = pid.and_then(JobObjectGuard::assign_pid);
+
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+
+    let read_all = async move {
+        let out_fut = async {
+            let mut buf = Vec::new();
+            if let Some(ref mut s) = stdout_pipe {
+                let _ = s.read_to_end(&mut buf).await;
+            }
+            buf
+        };
+        let err_fut = async {
+            let mut buf = Vec::new();
+            if let Some(ref mut s) = stderr_pipe {
+                let _ = s.read_to_end(&mut buf).await;
+            }
+            buf
+        };
+        tokio::join!(out_fut, err_fut)
+    };
+
+    let result = tokio::time::timeout(Duration::from_secs(timeout_secs), async {
+        let (stdout, stderr) = read_all.await;
+        let status = child
+            .wait()
+            .await
+            .map_err(|e| AppError::Process(format!("Error esperando a yt-dlp: {e}")))?;
+        Ok::<_, AppError>((status.success(), stdout, stderr))
+    })
+    .await;
+
+    match result {
+        Ok(inner) => inner,
+        Err(_) => {
+            if let Some(p) = pid {
+                kill_process_tree(p);
+            }
+            let _ = child.kill().await;
+            Err(AppError::Timeout(
+                "Tiempo de espera agotado ejecutando yt-dlp".to_string(),
+            ))
+        }
+    }
+}
+
+fn parse_search_json_line(line: &str, require_youtube_ie: bool) -> Option<SearchResult> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+    if require_youtube_ie && v["ie_key"].as_str() != Some("Youtube") {
+        return None;
+    }
+
+    let id = v["id"].as_str()?.trim().to_string();
+    if id.is_empty() {
+        return None;
+    }
+
+    let title = v["title"].as_str().unwrap_or("Sin título").to_string();
+    let uploader = v["uploader"]
+        .as_str()
+        .or_else(|| v["channel"].as_str())
+        .map(ToString::to_string);
+    let duration = v["duration"].as_f64();
+    let duration_string = v["duration_string"]
+        .as_str()
+        .map(ToString::to_string)
+        .or_else(|| format_duration_string(duration));
+    let thumbnail = v["thumbnail"]
+        .as_str()
+        .map(ToString::to_string)
+        .or_else(|| {
+            v["thumbnails"].as_array().and_then(|arr| {
+                arr.last()
+                    .and_then(|t| t["url"].as_str().map(ToString::to_string))
+            })
+        })
+        .or_else(|| Some(format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg")));
+
+    let url = v["webpage_url"]
+        .as_str()
+        .or_else(|| v["url"].as_str())
+        .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+        .map(ToString::to_string)
+        .unwrap_or_else(|| format!("https://www.youtube.com/watch?v={id}"));
+
+    Some(SearchResult {
+        id,
+        title,
+        uploader,
+        duration,
+        duration_string,
+        thumbnail,
+        url,
+    })
+}
+
+fn parse_media_metadata_json(v: &serde_json::Value, fallback_url: &str) -> MediaMetadata {
+    let is_playlist = v.get("_type").and_then(|t| t.as_str()) == Some("playlist");
+    let title = v["title"].as_str().unwrap_or("Sin título").to_string();
+    let mut thumbnail = v["thumbnail"].as_str().map(ToString::to_string);
+    let duration = v["duration"].as_f64();
+    let duration_string = v["duration_string"]
+        .as_str()
+        .map(ToString::to_string)
+        .or_else(|| format_duration_string(duration));
+    let uploader = v["uploader"]
+        .as_str()
+        .or_else(|| v["channel"].as_str())
+        .map(ToString::to_string);
+    let extractor = v["extractor"]
+        .as_str()
+        .or_else(|| v["extractor_key"].as_str())
+        .map(ToString::to_string);
+    let parent_is_youtube = is_youtube_host(fallback_url)
+        || v["extractor_key"]
+            .as_str()
+            .is_some_and(|e| e.to_ascii_lowercase().contains("youtube"));
+
+    let mut entries = Vec::new();
+    if is_playlist {
+        if let Some(raw_entries) = v["entries"].as_array() {
+            if thumbnail.is_none() {
+                if let Some(first) = raw_entries.first() {
+                    thumbnail = first["thumbnail"]
+                        .as_str()
+                        .map(ToString::to_string)
+                        .or_else(|| {
+                            first["thumbnails"].as_array().and_then(|thumbs| {
+                                thumbs
+                                    .last()
+                                    .and_then(|th| th["url"].as_str().map(ToString::to_string))
+                            })
+                        });
+                }
+            }
+
+            for e in raw_entries.iter().take(MAX_PLAYLIST_ENTRIES) {
+                let entry_id = e["id"].as_str().map(ToString::to_string);
+                let direct_url = e["webpage_url"]
+                    .as_str()
+                    .or_else(|| e["url"].as_str())
+                    .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+                    .map(ToString::to_string);
+
+                let entry_is_youtube = parent_is_youtube
+                    || e["ie_key"]
+                        .as_str()
+                        .is_some_and(|k| k.to_ascii_lowercase().contains("youtube"));
+
+                let entry_url = if let Some(u) = direct_url {
+                    u
+                } else if entry_is_youtube {
+                    if let Some(ref id) = entry_id {
+                        if !id.is_empty() {
+                            format!("https://www.youtube.com/watch?v={id}")
+                        } else {
+                            fallback_url.to_string()
+                        }
+                    } else {
+                        fallback_url.to_string()
+                    }
+                } else {
+                    fallback_url.to_string()
+                };
+
+                let entry_duration = e["duration"].as_f64();
+                let entry_duration_string = e["duration_string"]
+                    .as_str()
+                    .map(ToString::to_string)
+                    .or_else(|| format_duration_string(entry_duration));
+                let entry_uploader = e["uploader"]
+                    .as_str()
+                    .or_else(|| e["channel"].as_str())
+                    .map(ToString::to_string);
+                let entry_thumb = e["thumbnail"]
+                    .as_str()
+                    .map(ToString::to_string)
+                    .or_else(|| {
+                        e["thumbnails"].as_array().and_then(|thumbs| {
+                            thumbs
+                                .last()
+                                .and_then(|th| th["url"].as_str().map(ToString::to_string))
+                        })
+                    });
+                let entry_title = e["title"].as_str().unwrap_or("Pista").to_string();
+
+                entries.push(PlaylistEntry {
+                    id: entry_id,
+                    title: entry_title,
+                    url: entry_url,
+                    duration: entry_duration,
+                    duration_string: entry_duration_string,
+                    uploader: entry_uploader,
+                    thumbnail: entry_thumb,
+                });
+            }
+        }
+    }
+
+    MediaMetadata {
+        title,
+        thumbnail,
+        duration,
+        duration_string,
+        uploader,
+        extractor,
+        is_playlist,
+        is_direct_image: false,
+        entries,
+    }
+}
+
+pub async fn get_media_info(state: &AppState, raw_url: &str) -> AppResult<MediaMetadata> {
+    let normalized = normalize_social_url(raw_url);
+    let validated = validate_media_url(&normalized)?;
+    let clean_url = validated.to_string();
+    let ytdlp_path = require_ytdlp(state)?;
+
+    let mut base_args = vec![
+        "--dump-single-json".to_string(),
+        "--flat-playlist".to_string(),
+        "--no-warnings".to_string(),
+        "--playlist-end".to_string(),
+        MAX_PLAYLIST_ENTRIES.to_string(),
+    ];
+
+    if has_node_runtime() {
+        base_args.push("--js-runtimes".to_string());
+        base_args.push("node".to_string());
+    }
+
+    let is_yt = is_youtube_host(&clean_url);
+    let is_private_playlist = is_private_youtube_playlist(&clean_url);
+    let browser_cookie = if is_yt {
+        get_browser_cookie_arg()
+    } else {
+        None
+    };
+
+    let build_args = |browser: Option<&str>| -> Vec<String> {
+        let mut args = base_args.clone();
+        if let Some(b) = browser {
+            args.push("--cookies-from-browser".to_string());
+            args.push(b.to_string());
+        }
+        args.push("--".to_string());
+        args.push(clean_url.clone());
+        args
+    };
+
+    let mut result = None;
+
+    if is_private_playlist {
+        if let Some(ref browser) = browser_cookie {
+            if let Ok(out) = run_ytdlp_capture(
+                &ytdlp_path,
+                &build_args(Some(browser)),
+                YTDLP_INFO_TIMEOUT_SECS,
+            )
+            .await
+            {
+                if out.0 {
+                    result = Some(out.1);
+                }
+            }
+        }
+    }
+
+    if result.is_none() {
+        if let Ok(out) =
+            run_ytdlp_capture(&ytdlp_path, &build_args(None), YTDLP_INFO_TIMEOUT_SECS).await
+        {
+            if out.0 {
+                result = Some(out.1);
+            }
+        }
+    }
+
+    if result.is_none() && !is_private_playlist {
+        if let Some(ref browser) = browser_cookie {
+            if let Ok(out) = run_ytdlp_capture(
+                &ytdlp_path,
+                &build_args(Some(browser)),
+                YTDLP_INFO_TIMEOUT_SECS,
+            )
+            .await
+            {
+                if out.0 {
+                    result = Some(out.1);
+                }
+            }
+        }
+    }
+
+    if let Some(stdout) = result {
+        let json_str = String::from_utf8_lossy(&stdout);
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&json_str) {
+            return Ok(parse_media_metadata_json(&v, &clean_url));
+        }
+    }
+
+    if let Some(og) = extract_og_metadata(&state.http_client, &clean_url).await {
+        return Ok(og);
+    }
+
+    Err(AppError::Process(
+        "No se pudo obtener información del enlace. Verifica si es público.".to_string(),
+    ))
+}
+
+pub async fn search_music(state: &AppState, raw_query: &str) -> AppResult<Vec<SearchResult>> {
+    let clean_query = raw_query.trim();
+    if clean_query.is_empty() {
+        return Ok(Vec::new());
+    }
+    if clean_query.chars().any(char::is_control) {
+        return Err(AppError::InvalidInput(
+            "La búsqueda contiene caracteres no válidos".to_string(),
+        ));
+    }
+
+    let ytdlp_path = require_ytdlp(state)?;
+    let has_node = has_node_runtime();
+    let encoded_query = utf8_percent_encode(clean_query, NON_ALPHANUMERIC).to_string();
+    let yt_music_url = format!("https://music.youtube.com/search?q={encoded_query}");
+
+    let mut ytm_args = vec![
+        "--dump-json".to_string(),
+        "--flat-playlist".to_string(),
+        "--no-warnings".to_string(),
+        "--playlist-end".to_string(),
+        MAX_SEARCH_RESULTS.to_string(),
+    ];
+    if has_node {
+        ytm_args.push("--js-runtimes".to_string());
+        ytm_args.push("node".to_string());
+    }
+    ytm_args.push("--".to_string());
+    ytm_args.push(yt_music_url);
+
+    let mut results = Vec::new();
+    if let Ok((true, stdout, _)) =
+        run_ytdlp_capture(&ytdlp_path, &ytm_args, YTDLP_SEARCH_TIMEOUT_SECS).await
+    {
+        let stdout_str = String::from_utf8_lossy(&stdout);
+        for line in stdout_str.lines() {
+            if let Some(item) = parse_search_json_line(line, true) {
+                results.push(item);
+                if results.len() >= MAX_SEARCH_RESULTS {
+                    break;
+                }
+            }
+        }
+    }
+
+    if !results.is_empty() {
+        return Ok(results);
+    }
+
+    let search_arg = format!("ytsearch{MAX_SEARCH_RESULTS}:{clean_query}");
+    let mut general_args = vec![
+        "--dump-json".to_string(),
+        "--flat-playlist".to_string(),
+        "--no-warnings".to_string(),
+        "--playlist-end".to_string(),
+        MAX_SEARCH_RESULTS.to_string(),
+    ];
+    if has_node {
+        general_args.push("--js-runtimes".to_string());
+        general_args.push("node".to_string());
+    }
+    general_args.push("--".to_string());
+    general_args.push(search_arg);
+
+    let (ok, stdout, stderr) =
+        run_ytdlp_capture(&ytdlp_path, &general_args, YTDLP_SEARCH_TIMEOUT_SECS).await?;
+    if !ok {
+        let err_str = decode_lossy_line(&stderr);
+        return Err(AppError::Process(format!(
+            "Fallo en la búsqueda: {err_str}"
+        )));
+    }
+
+    let stdout_str = String::from_utf8_lossy(&stdout);
+    for line in stdout_str.lines() {
+        if let Some(item) = parse_search_json_line(line, false) {
+            results.push(item);
+            if results.len() >= MAX_SEARCH_RESULTS {
+                break;
+            }
+        }
+    }
+
+    Ok(results)
+}
+
+pub fn diagnose_ytdlp_error(stderr: &str) -> String {
+    if stderr.contains("Video unavailable")
+        || stderr.contains("This video is not available")
+        || stderr.contains("This video has been removed")
+    {
+        "Video eliminado o no disponible en YouTube".to_string()
+    } else if stderr.contains("Sign in to confirm your age")
+        || stderr.contains("Sign in to confirm you're not a bot")
+        || stderr.contains("Sign in to confirm you’re not a bot")
+        || stderr.contains("Private video")
+    {
+        "Restricción de edad (+18), verificación anti-bot o video privado".to_string()
+    } else if stderr.contains("not available in your country")
+        || stderr.contains("blocked in your country")
+    {
+        "Bloqueo regional por derechos de autor".to_string()
+    } else if stderr.contains("HTTP Error 429") || stderr.contains("Too Many Requests") {
+        "Límite temporal de peticiones de YouTube (reintentar en breve)".to_string()
+    } else {
+        stderr
+            .lines()
+            .rev()
+            .find(|l| l.contains("ERROR:"))
+            .map(|l| l.replace("ERROR:", "").trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Fallo en la descarga con yt-dlp".to_string())
+    }
+}
+
+pub fn build_download_args(
+    target_url: &str,
+    output_dir: &Path,
+    mode: &str,
+    quality: &str,
+    audio_format: Option<&str>,
+) -> Vec<String> {
+    let template_name = if mode == "audio" {
+        "%(artist,uploader)s - %(title)s.%(ext)s"
+    } else {
+        "%(title)s.%(ext)s"
+    };
+    let output_template = output_dir.join(template_name).to_string_lossy().to_string();
+
+    let mut args = vec![
+        "--newline".to_string(),
+        "-o".to_string(),
+        output_template,
+        "--no-overwrites".to_string(),
+    ];
+
+    if has_node_runtime() {
+        args.push("--js-runtimes".to_string());
+        args.push("node".to_string());
+    }
+
+    if is_private_youtube_playlist(target_url) {
+        if let Some(browser) = get_browser_cookie_arg() {
+            args.push("--cookies-from-browser".to_string());
+            args.push(browser);
+        }
+    }
+
+    if is_explicit_playlist_url(target_url) {
+        args.push("--yes-playlist".to_string());
+        args.push("--playlist-end".to_string());
+        args.push(MAX_PLAYLIST_ENTRIES.to_string());
+    } else {
+        args.push("--no-playlist".to_string());
+    }
+
+    if mode == "audio" {
+        let fmt = audio_format.unwrap_or("mp3");
+        args.extend([
+            "-x".to_string(),
+            "--audio-format".to_string(),
+            fmt.to_string(),
+            "--audio-quality".to_string(),
+            "0".to_string(),
+            "--embed-metadata".to_string(),
+            "--embed-thumbnail".to_string(),
+            "--convert-thumbnails".to_string(),
+            "jpg".to_string(),
+            "--sponsorblock-remove".to_string(),
+            "music_offtopic".to_string(),
+            "--parse-metadata".to_string(),
+            "%(uploader,channel)s:%(artist)s".to_string(),
+            "--parse-metadata".to_string(),
+            "%(title)s:%(artist)s - %(title)s".to_string(),
+            "--replace-in-metadata".to_string(),
+            "title".to_string(),
+            r"(?i)\s*[\(\[](official\s*(video|audio|music\s*video|lyric\s*video)|video\s*oficial|audio\s*oficial|lyrics?|remastered|video|audio|4k|hd)[\)\]]".to_string(),
+            "".to_string(),
+            "--parse-metadata".to_string(),
+            "%(album,title)s:%(album)s".to_string(),
+        ]);
+    } else {
+        let format_selector = match quality {
+            "4k" | "2160p" => "bestvideo[height<=2160]+bestaudio/best[height<=2160]/best",
+            "1440p" => "bestvideo[height<=1440]+bestaudio/best[height<=1440]/best",
+            "1080p" => "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best",
+            "720p" => "bestvideo[height<=720]+bestaudio/best[height<=720]/best",
+            "480p" => "bestvideo[height<=480]+bestaudio/best[height<=480]/best",
+            _ => "bestvideo+bestaudio/best",
+        };
+        args.extend([
+            "-f".to_string(),
+            format_selector.to_string(),
+            "--merge-output-format".to_string(),
+            "mp4".to_string(),
+        ]);
+    }
+
+    args.push("--".to_string());
+    args.push(target_url.to_string());
+    args
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_ytdlp_download<F>(
+    state: &AppState,
+    download_id: String,
+    clean_url: String,
+    output_dir: PathBuf,
+    mode: String,
+    quality: String,
+    handle: ActiveDownloadHandle,
+    mut emit: F,
+) where
+    F: FnMut(DownloadProgress) + Send,
+{
+    let ytdlp_path = match require_ytdlp(state) {
+        Ok(p) => p,
+        Err(e) => {
+            emit(DownloadProgress::error(download_id, e.to_string()));
+            return;
+        }
+    };
+
+    let audio_format = if mode == "audio" {
+        match validate_audio_format(&quality) {
+            Ok(f) => Some(f),
+            Err(e) => {
+                emit(DownloadProgress::error(download_id, e.to_string()));
+                return;
+            }
+        }
+    } else {
+        None
+    };
+
+    if handle.token.is_cancelled() {
+        emit(DownloadProgress::cancelled(download_id));
+        return;
+    }
+
+    let args = build_download_args(
+        &clean_url,
+        &output_dir,
+        &mode,
+        &quality,
+        audio_format.as_deref(),
+    );
+
+    let mut cmd = Command::new(&ytdlp_path);
+    cmd.args(&args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    configure_tokio_command(&mut cmd);
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            emit(DownloadProgress::error(
+                download_id,
+                format!("Error iniciando yt-dlp: {e}"),
+            ));
+            return;
+        }
+    };
+
+    let pid = child.id();
+    handle.set_pid(pid);
+    let _job = pid.and_then(JobObjectGuard::assign_pid);
+
+    let stderr_task = child.stderr.take().map(|stderr| {
+        tokio::spawn(async move {
+            let mut reader = BufReader::new(stderr);
+            let mut buf = Vec::new();
+            let mut lines = Vec::new();
+            loop {
+                buf.clear();
+                match reader.read_until(b'\n', &mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        let line = decode_lossy_line(&buf);
+                        if lines.len() < 200 {
+                            lines.push(line);
+                        } else {
+                            lines.remove(0);
+                            lines.push(line);
+                        }
+                    }
+                }
+            }
+            lines.join("\n")
+        })
+    });
+
+    let mut final_file: Option<String> = None;
+    let mut already_downloaded = false;
+    let mut last_emit = Instant::now() - Duration::from_millis(PROGRESS_THROTTLE_MS);
+    let mut cancelled = false;
+    let mut timed_out = false;
+    let deadline = tokio::time::sleep(Duration::from_secs(YTDLP_DOWNLOAD_TIMEOUT_SECS));
+    tokio::pin!(deadline);
+
+    if let Some(stdout) = child.stdout.take() {
+        let mut reader = BufReader::new(stdout);
+        let mut buf = Vec::new();
+
+        loop {
+            buf.clear();
+            tokio::select! {
+                _ = handle.token.cancelled() => {
+                    cancelled = true;
+                    break;
+                }
+                _ = &mut deadline => {
+                    timed_out = true;
+                    break;
+                }
+                read_res = reader.read_until(b'\n', &mut buf) => {
+                    match read_res {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {
+                            let line = decode_lossy_line(&buf);
+                            match parse_ytdlp_line(&line) {
+                                ParsedYtdlpLine::Destination(dest) => {
+                                    final_file = Some(dest);
+                                }
+                                ParsedYtdlpLine::AlreadyDownloaded(file) => {
+                                    already_downloaded = true;
+                                    if file.is_some() {
+                                        final_file = file;
+                                    }
+                                }
+                                ParsedYtdlpLine::Progress { percent, speed, eta } => {
+                                    let now = Instant::now();
+                                    if percent >= 100.0
+                                        || now.duration_since(last_emit) >= Duration::from_millis(PROGRESS_THROTTLE_MS)
+                                    {
+                                        last_emit = now;
+                                        emit(DownloadProgress::downloading(
+                                            download_id.clone(),
+                                            percent,
+                                            speed,
+                                            eta,
+                                        ));
+                                    }
+                                }
+                                ParsedYtdlpLine::Processing => {
+                                    emit(DownloadProgress::processing(download_id.clone()));
+                                }
+                                ParsedYtdlpLine::Other => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if cancelled || timed_out {
+        if let Some(p) = pid {
+            kill_process_tree(p);
+        }
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+        handle.set_pid(None);
+        if let Some(t) = stderr_task {
+            t.abort();
+        }
+        if cancelled {
+            emit(DownloadProgress::cancelled(download_id));
+        } else {
+            emit(DownloadProgress::error(
+                download_id,
+                "Tiempo de espera agotado durante la descarga".to_string(),
+            ));
+        }
+        return;
+    }
+
+    let exit_status = tokio::select! {
+        _ = handle.token.cancelled() => {
+            if let Some(p) = pid {
+                kill_process_tree(p);
+            }
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            handle.set_pid(None);
+            if let Some(t) = stderr_task {
+                t.abort();
+            }
+            emit(DownloadProgress::cancelled(download_id));
+            return;
+        }
+        st = child.wait() => st,
+    };
+
+    handle.set_pid(None);
+
+    let last_stderr = match stderr_task {
+        Some(task) => task.await.unwrap_or_default(),
+        None => String::new(),
+    };
+
+    if exit_status.is_ok_and(|s| s.success()) {
+        if already_downloaded {
+            emit(DownloadProgress::skipped(
+                download_id,
+                final_file.or_else(|| Some(output_dir.to_string_lossy().to_string())),
+                "El archivo ya existe en la carpeta de destino".to_string(),
+            ));
+        } else {
+            let out_path = final_file.unwrap_or_else(|| output_dir.to_string_lossy().to_string());
+            let filename = Path::new(&out_path)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string());
+            emit(DownloadProgress::finished(download_id, out_path, filename));
+        }
+    } else {
+        emit(DownloadProgress::error(
+            download_id,
+            diagnose_ytdlp_error(&last_stderr),
+        ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_ytdlp_stdout_variants() {
+        assert_eq!(
+            parse_ytdlp_line("[download]  42.5% of 10.00MiB at 2.50MiB/s ETA 00:02"),
+            ParsedYtdlpLine::Progress {
+                percent: 42.5,
+                speed: "2.50MiB/s".to_string(),
+                eta: "00:02".to_string(),
+            }
+        );
+
+        assert_eq!(
+            parse_ytdlp_line("[download] Destination: /tmp/song.webm"),
+            ParsedYtdlpLine::Destination("/tmp/song.webm".to_string())
+        );
+
+        assert_eq!(
+            parse_ytdlp_line("[ExtractAudio] Destination: /tmp/song.mp3"),
+            ParsedYtdlpLine::Destination("/tmp/song.mp3".to_string())
+        );
+
+        assert_eq!(
+            parse_ytdlp_line("[Merger] Merging formats into \"/tmp/video.mp4\""),
+            ParsedYtdlpLine::Destination("/tmp/video.mp4".to_string())
+        );
+
+        assert_eq!(
+            parse_ytdlp_line("[download] /tmp/existing.mp3 has already been downloaded"),
+            ParsedYtdlpLine::AlreadyDownloaded(Some("/tmp/existing.mp3".to_string()))
+        );
+
+        assert_eq!(
+            parse_ytdlp_line("[ExtractAudio] Extracting audio"),
+            ParsedYtdlpLine::Processing
+        );
+    }
+
+    #[test]
+    fn decodes_cp1252_and_crlf_without_panicking() {
+        // "Canción" in Windows-1252 (0xf3 = ó) followed by CRLF
+        let raw = b"[download] Destination: C:\\Music\\Canci\xf3n.mp3\r\n";
+        let decoded = decode_lossy_line(raw);
+        assert!(decoded.starts_with("[download] Destination: C:\\Music\\Canci"));
+        assert!(decoded.ends_with("n.mp3"));
+        assert!(!decoded.contains('\r'));
+        assert!(!decoded.contains('\n'));
+    }
+
+    #[test]
+    fn build_args_always_includes_double_dash_terminator_and_wl_playlist() {
+        let args = build_download_args(
+            "https://www.youtube.com/playlist?list=WL",
+            Path::new("/tmp/music"),
+            "audio",
+            "mp3",
+            Some("mp3"),
+        );
+        let sep_idx = args.iter().position(|a| a == "--").unwrap();
+        assert_eq!(
+            args[sep_idx + 1],
+            "https://www.youtube.com/playlist?list=WL"
+        );
+        assert!(args.contains(&"--yes-playlist".to_string()));
+        assert!(args.contains(&"--audio-quality".to_string()));
+        assert!(args.contains(&"--convert-thumbnails".to_string()));
+        assert!(args.contains(&"--playlist-end".to_string()));
+    }
+}

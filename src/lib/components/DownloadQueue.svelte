@@ -1,0 +1,186 @@
+<script lang="ts">
+  import { CheckCheck, ListChecks, Trash2 } from "lucide-svelte";
+  import { downloads } from "$lib/state/downloads.svelte";
+  import type { QueueFilter } from "$lib/types";
+  import DownloadItemCard from "./DownloadItemCard.svelte";
+  import Modal from "./ui/Modal.svelte";
+
+  interface Props {
+    onsearchalternative: (title: string) => void;
+    ongotourl: () => void;
+  }
+
+  let { onsearchalternative, ongotourl }: Props = $props();
+  let confirmClearAll = $state(false);
+
+  const tabs: { id: QueueFilter; label: string }[] = [
+    { id: "all", label: "Todas" },
+    { id: "active", label: "Activas" },
+    { id: "completed", label: "Completadas" },
+    { id: "errors", label: "Errores" }
+  ];
+
+  function countFor(id: QueueFilter): number {
+    switch (id) {
+      case "active":
+        return downloads.activeCount;
+      case "completed":
+        return downloads.completedCount;
+      case "errors":
+        return downloads.errorCount;
+      default:
+        return downloads.items.length;
+    }
+  }
+
+  function handleClearClick() {
+    if (downloads.activeCount > 0) {
+      confirmClearAll = true;
+    } else {
+      downloads.clearCompleted();
+    }
+  }
+</script>
+
+<div class="space-y-5">
+  <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+    <div class="space-y-1">
+      <h1 class="text-xl sm:text-2xl font-semibold tracking-tight text-[#f4f4f5]">
+        Cola de descargas
+      </h1>
+      <p class="text-xs sm:text-sm text-[#a1a1aa]">
+        Gestiona transferencias locales y remotas en tiempo real.
+      </p>
+    </div>
+
+    {#if downloads.items.length > 0}
+      <div class="flex items-center gap-2 shrink-0">
+        {#if downloads.completedCount > 0}
+          <button
+            type="button"
+            onclick={() => downloads.clearCompleted()}
+            class="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 hover:bg-white/10 px-3 py-2 text-xs font-medium text-[#e4e4e7] transition-colors cursor-pointer"
+          >
+            <CheckCheck class="w-3.5 h-3.5" />
+            <span>Limpiar completadas</span>
+          </button>
+        {/if}
+
+        <button
+          type="button"
+          onclick={handleClearClick}
+          class="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-white/4 hover:border-rose-500/40 hover:bg-rose-500/12 px-3 py-2 text-xs font-medium text-[#a1a1aa] hover:text-rose-200 transition-colors cursor-pointer"
+        >
+          <Trash2 class="w-3.5 h-3.5" />
+          <span>Vaciar</span>
+        </button>
+      </div>
+    {/if}
+  </div>
+
+  <!-- Filter Tabs -->
+  <div
+    role="tablist"
+    aria-label="Filtrar cola de descargas"
+    class="inline-flex flex-wrap gap-1 rounded-xl border border-white/8 bg-[#0c0f17] p-1"
+  >
+    {#each tabs as tab (tab.id)}
+      {@const active = downloads.filter === tab.id}
+      {@const count = countFor(tab.id)}
+      <button
+        type="button"
+        role="tab"
+        aria-selected={active}
+        onclick={() => (downloads.filter = tab.id)}
+        class={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+          active
+            ? "bg-indigo-500/20 text-white border border-indigo-400/30"
+            : "text-[#a1a1aa] border border-transparent hover:text-white"
+        }`}
+      >
+        <span>{tab.label}</span>
+        <span class={`font-tech text-[11px] ${active ? "text-indigo-200" : "text-[#94a3b8]"}`}>
+          {count}
+        </span>
+      </button>
+    {/each}
+  </div>
+
+  <!-- Queue List -->
+  {#if downloads.filteredItems.length === 0}
+    <div class="studio-card border-dashed py-14 px-6 flex flex-col items-center justify-center text-center space-y-3">
+      <div class="flex h-12 w-12 items-center justify-center rounded-2xl border border-white/10 bg-white/4 text-[#a1a1aa]">
+        <ListChecks class="w-6 h-6" />
+      </div>
+      <div class="space-y-1">
+        <p class="text-sm font-medium text-[#f4f4f5]">
+          {downloads.items.length === 0
+            ? "Tu cola está vacía"
+            : "No hay elementos en este filtro"}
+        </p>
+        <p class="text-xs text-[#a1a1aa] max-w-sm">
+          {downloads.items.length === 0
+            ? "Pega un enlace o busca música para iniciar tu primera descarga."
+            : "Prueba cambiando de pestaña para ver el resto de tareas."}
+        </p>
+      </div>
+      {#if downloads.items.length === 0}
+        <button
+          type="button"
+          onclick={ongotourl}
+          class="studio-btn-primary rounded-xl px-4 py-2 text-xs font-semibold cursor-pointer mt-1"
+        >
+          Ir a Descargar URL
+        </button>
+      {/if}
+    </div>
+  {:else}
+    <div class="space-y-2.5">
+      {#each downloads.filteredItems as item (item.id)}
+        <DownloadItemCard {item} {onsearchalternative} />
+      {/each}
+    </div>
+  {/if}
+</div>
+
+<Modal
+  open={confirmClearAll}
+  title="¿Vaciar toda la cola?"
+  subtitle={`Hay ${downloads.activeCount} descarga(s) activa(s). Se eliminará todo el registro visual de la cola.`}
+  maxWidthClass="max-w-md"
+  onclose={() => (confirmClearAll = false)}
+>
+  <p class="text-xs text-[#a1a1aa] leading-relaxed">
+    Si solo quieres borrar el historial terminado sin perder el seguimiento de las tareas en curso, elige <strong class="text-[#f4f4f5]">Solo completadas</strong>.
+  </p>
+
+  {#snippet footer()}
+    <button
+      type="button"
+      onclick={() => (confirmClearAll = false)}
+      class="rounded-xl px-3.5 py-2 text-xs font-medium text-[#a1a1aa] hover:text-white cursor-pointer"
+    >
+      Cancelar
+    </button>
+    <button
+      type="button"
+      onclick={() => {
+        downloads.clearCompleted();
+        confirmClearAll = false;
+      }}
+      class="rounded-xl border border-white/12 bg-white/8 hover:bg-white/14 px-3.5 py-2 text-xs font-medium text-[#f4f4f5] cursor-pointer"
+    >
+      Solo completadas
+    </button>
+    <button
+      type="button"
+      onclick={() => {
+        downloads.clearAll();
+        confirmClearAll = false;
+      }}
+      class="rounded-xl border border-rose-500/40 bg-rose-500/20 hover:bg-rose-500/30 px-3.5 py-2 text-xs font-semibold text-rose-100 cursor-pointer"
+    >
+      Vaciar todo
+    </button>
+  {/snippet}
+</Modal>

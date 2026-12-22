@@ -5,6 +5,7 @@
   "windows": ["main"],
   "platforms": ["macOS", "windows", "linux"],
   "permissions": [
-    "updater:default"
+    "updater:default",
+    "process:default"
   ]
 }

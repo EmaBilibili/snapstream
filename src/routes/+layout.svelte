@@ -1,8 +1,14 @@
-<script>
+<script lang="ts">
+  import type { Snippet } from "svelte";
   import "../app.css";
-  let { children } = $props();
+
+  interface Props {
+    children: Snippet;
+  }
+
+  let { children }: Props = $props();
 </script>
 
-<div class="min-h-screen bg-[#0b0f19] text-slate-100 flex flex-col font-sans antialiased selection:bg-indigo-500 selection:text-white">
+<div class="min-h-screen bg-[#090b11] text-[#e4e4e7] flex flex-col antialiased selection:bg-indigo-500/40 selection:text-white">
   {@render children()}
 </div>

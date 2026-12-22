@@ -1,8 +1,8 @@
 [package]
 name = "snapstream"
-version = "0.1.1"
-description = "A Tauri App"
-authors = ["you"]
+version = "0.2.0"
+description = "Cross-platform media downloader and remote music manager"
+authors = ["EmaBilibili"]
 edition = "2021"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
@@ -24,17 +24,47 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri-plugin-process = "2.4.0"
 tauri-plugin-dialog = "2.8.1"
-tauri-plugin-fs = "2.6.0"
-tokio = { version = "1.53.2", features = ["full"] }
+tokio = { version = "1.53.2", features = [
+    "rt-multi-thread",
+    "macros",
+    "sync",
+    "time",
+    "process",
+    "fs",
+    "io-util",
+    "net",
+    "signal",
+] }
+tokio-util = "0.7"
 reqwest = { version = "0.13.5", features = ["json"] }
 scraper = "0.27.0"
 which = "8.0.6"
-tiny_http = "0.12.0"
+dirs = "7"
+thiserror = "2"
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+walkdir = "2"
+percent-encoding = "2"
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-updater = "2.13.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
 libloading = "0.7"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

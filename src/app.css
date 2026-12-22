@@ -1,37 +1,163 @@
 @import "tailwindcss";
 
+:root {
+  color-scheme: dark;
+
+  /* Obsidian Studio surfaces */
+  --bg-canvas: #090b11;
+  --bg-rail: #0c0f17;
+  --bg-surface: #11141e;
+  --bg-elevated: #171b28;
+  --bg-hover: #1e2334;
+  --bg-input: #0d1018;
+
+  /* Borders */
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --border-focus: rgba(129, 140, 248, 0.65);
+
+  /* Typography */
+  --text-primary: #f4f4f5;
+  --text-body: #e4e4e7;
+  --text-muted: #a1a1aa;
+  --text-subtle: #94a3b8;
+
+  /* Accents */
+  --accent-indigo: #6366f1;
+  --accent-violet: #8b5cf6;
+  --accent-gradient: linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%);
+  --accent-emerald: #10b981;
+  --accent-rose: #f43f5e;
+  --accent-amber: #f59e0b;
+  --accent-cyan: #22d3ee;
+
+  /* Fonts */
+  --font-ui: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
+  --font-tech: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
 body {
   margin: 0;
-  background-color: #090a0f;
-  color: #e4e4e7;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
-  user-select: none;
+  padding: 0;
+  min-height: 100%;
+  background-color: var(--bg-canvas);
+  color: var(--text-body);
+  font-family: var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
   overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.28) transparent;
+}
+
+body {
   padding-top: env(safe-area-inset-top, 0px);
   padding-bottom: env(safe-area-inset-bottom, 0px);
   padding-left: env(safe-area-inset-left, 0px);
   padding-right: env(safe-area-inset-right, 0px);
+  background-image:
+    radial-gradient(circle at 12% 0%, rgba(99, 102, 241, 0.08) 0%, transparent 42%),
+    radial-gradient(circle at 88% 4%, rgba(139, 92, 246, 0.06) 0%, transparent 36%);
+  background-attachment: fixed;
+}
+
+/* Monospace utility for IPs, speeds, ETAs, paths, and technical metrics */
+.font-tech {
+  font-family: var(--font-tech);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Obsidian layered surfaces */
+.studio-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 1rem;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 8px 24px -12px rgba(0, 0, 0, 0.55);
+}
+
+.studio-elevated {
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.75rem;
+}
+
+.studio-btn-primary {
+  background-image: var(--accent-gradient);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 6px 20px -6px rgba(99, 102, 241, 0.55), 0 1px 0 rgba(255, 255, 255, 0.18) inset;
+  transition: transform 140ms ease, filter 140ms ease, box-shadow 140ms ease, opacity 140ms ease;
+}
+
+.studio-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+  box-shadow: 0 8px 26px -6px rgba(139, 92, 246, 0.65), 0 1px 0 rgba(255, 255, 255, 0.24) inset;
+}
+
+.studio-btn-primary:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+/* Focus ring consistency */
+:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+/* Thin dark scrollbars for Windows WebView2 & Linux WebKitGTK parity */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.28) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: rgba(148, 163, 184, 0.24);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(165, 180, 252, 0.45);
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
+
 .no-scrollbar {
   -ms-overflow-style: none;
   scrollbar-width: none;
 }
 
-/* Custom styling for native HTML selects inside dark terminal theme */
-select {
-  appearance: none;
-  -webkit-appearance: none;
-  -moz-appearance: none;
-  background-color: #0d0f17 !important;
-  color: #f4f4f5 !important;
-}
-
-select option {
-  background-color: #0d0f17 !important;
-  color: #f4f4f5 !important;
-  padding: 8px 12px;
+/* Respect user motion preferences */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

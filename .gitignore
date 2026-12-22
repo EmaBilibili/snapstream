@@ -12,3 +12,15 @@ vite.config.ts.timestamp-*
 # Rust / Tauri
 src-tauri/target/
 src-tauri/binaries/
+
+# Packaging & release artifacts
+aur-package/src/
+aur-package/pkg/
+*.AppImage
+*.pkg.tar.zst
+*.apk
+dist-apk/
+
+# Signing keys (never commit)
+*.keystore
+*.jks

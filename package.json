@@ -1,7 +1,7 @@
 {
   "name": "snapstream",
-  "version": "0.1.1",
-  "description": "",
+  "version": "0.2.0",
+  "description": "Descargador multimedia y gestor de música multiplataforma basado en Tauri v2, Svelte 5 y yt-dlp",
   "type": "module",
   "scripts": {
     "dev": "vite dev",
@@ -10,13 +10,13 @@
     "prepare": "svelte-kit sync || echo ''",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
+    "sidecars": "node scripts/fetch-sidecars.mjs",
     "tauri": "tauri"
   },
   "license": "MIT",
   "dependencies": {
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-dialog": "^2.8.1",
-    "@tauri-apps/plugin-fs": "^2.6.0",
     "@tauri-apps/plugin-opener": "^2.7.0",
     "@tauri-apps/plugin-process": "^2.4.0",
     "@tauri-apps/plugin-updater": "^2.13.2"
