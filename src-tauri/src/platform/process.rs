@@ -4,10 +4,113 @@ use tokio::process::Command as TokioCommand;
 #[cfg(windows)]
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// Configures a synchronous subprocess with UTF-8 Python I/O, hidden console on Windows,
-/// and its own process group on Unix so descendant processes can be terminated cleanly.
+/// Removes any colon-separated entry equal to or located inside `appdir`.
+/// Returns `None` if no entries remain after filtering.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn strip_appdir_entries(path_list: &str, appdir: &str) -> Option<String> {
+    let prefix = appdir.trim_end_matches('/');
+    if prefix.is_empty() {
+        let trimmed = path_list.trim();
+        return (!trimmed.is_empty()).then(|| trimmed.to_string());
+    }
+    let kept: Vec<&str> = path_list
+        .split(':')
+        .filter(|entry| {
+            let trimmed = entry.trim();
+            if trimmed.is_empty() {
+                return false;
+            }
+            let normalized = trimmed.trim_end_matches('/');
+            normalized != prefix && !normalized.starts_with(&format!("{prefix}/"))
+        })
+        .collect();
+
+    if kept.is_empty() {
+        None
+    } else {
+        Some(kept.join(":"))
+    }
+}
+
+/// Computes environment variable overrides needed when spawning host tools from a Linux AppImage
+/// so they never inherit bundled AppImage libraries (e.g., older `libcurl`/`nghttp2`) that crash
+/// host binaries like `/usr/bin/ffmpeg`, `dbus-send`, or `xdg-open`.
+#[cfg(target_os = "linux")]
+fn appimage_env_sanitizations() -> Vec<(&'static str, Option<String>)> {
+    let Ok(appdir) = std::env::var("APPDIR") else {
+        return Vec::new();
+    };
+    let prefix = appdir.trim_end_matches('/').to_string();
+    if prefix.is_empty() {
+        return Vec::new();
+    }
+
+    let mut updates = Vec::new();
+    for key in ["LD_LIBRARY_PATH", "LD_PRELOAD"] {
+        if let Ok(val) = std::env::var(key) {
+            updates.push((key, strip_appdir_entries(&val, &prefix)));
+        }
+    }
+    for key in [
+        "GIO_MODULE_DIR",
+        "GTK_PATH",
+        "GSETTINGS_SCHEMA_DIR",
+        "PYTHONHOME",
+        "PYTHONPATH",
+        "QT_PLUGIN_PATH",
+    ] {
+        if let Ok(val) = std::env::var(key) {
+            let normalized = val.trim_end_matches('/');
+            if normalized == prefix || normalized.starts_with(&format!("{prefix}/")) {
+                updates.push((key, None));
+            }
+        }
+    }
+    updates
+}
+
+/// Removes poisoned AppImage environment variables from a synchronous command.
+pub fn sanitize_appimage_env_std(cmd: &mut StdCommand) {
+    #[cfg(target_os = "linux")]
+    {
+        for (key, value) in appimage_env_sanitizations() {
+            match value {
+                Some(v) => {
+                    cmd.env(key, v);
+                }
+                None => {
+                    cmd.env_remove(key);
+                }
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cmd;
+    }
+}
+
+/// Removes poisoned AppImage environment variables from an async Tokio command.
+#[cfg(target_os = "linux")]
+fn sanitize_appimage_env_tokio(cmd: &mut TokioCommand) {
+    for (key, value) in appimage_env_sanitizations() {
+        match value {
+            Some(v) => {
+                cmd.env(key, v);
+            }
+            None => {
+                cmd.env_remove(key);
+            }
+        }
+    }
+}
+
+/// Configures a synchronous subprocess with UTF-8 Python I/O, AppImage env sanitization,
+/// hidden console on Windows, and its own process group on Unix so descendant processes
+/// can be terminated cleanly.
 pub fn configure_std_command(cmd: &mut StdCommand) {
     cmd.env("PYTHONUTF8", "1").env("PYTHONIOENCODING", "utf-8");
+    sanitize_appimage_env_std(cmd);
 
     #[cfg(windows)]
     {
@@ -29,10 +132,13 @@ pub fn configure_std_command(cmd: &mut StdCommand) {
     }
 }
 
-/// Configures an async Tokio subprocess with UTF-8 Python I/O, hidden console on Windows,
-/// and its own process group on Unix so descendant processes can be terminated cleanly.
+/// Configures an async Tokio subprocess with UTF-8 Python I/O, AppImage env sanitization,
+/// hidden console on Windows, and its own process group on Unix so descendant processes
+/// can be terminated cleanly.
 pub fn configure_tokio_command(cmd: &mut TokioCommand) {
     cmd.env("PYTHONUTF8", "1").env("PYTHONIOENCODING", "utf-8");
+    #[cfg(target_os = "linux")]
+    sanitize_appimage_env_tokio(cmd);
 
     #[cfg(windows)]
     {
@@ -168,5 +274,35 @@ pub struct JobObjectGuard;
 impl JobObjectGuard {
     pub fn assign_pid(_pid: u32) -> Option<Self> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strip_appdir_entries;
+
+    #[test]
+    fn strip_appdir_removes_mount_paths_and_preserves_host_libs() {
+        let appdir = "/tmp/.mount_snapstDJiHjD";
+        let input = "/tmp/.mount_snapstDJiHjD/usr/lib/:/tmp/.mount_snapstDJiHjD/lib/x86_64-linux-gnu/:/home/user/.local/lib:/tmp/.mount_snapstDJiHjD";
+        let result = strip_appdir_entries(input, appdir);
+        assert_eq!(result.as_deref(), Some("/home/user/.local/lib"));
+    }
+
+    #[test]
+    fn strip_appdir_returns_none_when_only_appdir_entries_present() {
+        let appdir = "/tmp/.mount_snapstDJiHjD/";
+        let input = "/tmp/.mount_snapstDJiHjD/usr/lib/:/tmp/.mount_snapstDJiHjD/lib/";
+        assert_eq!(strip_appdir_entries(input, appdir), None);
+    }
+
+    #[test]
+    fn strip_appdir_does_not_drop_sibling_prefix_dirs() {
+        let appdir = "/tmp/.mount_snapst";
+        let input = "/tmp/.mount_snapst/usr/lib:/tmp/.mount_snapst_other/lib";
+        assert_eq!(
+            strip_appdir_entries(input, appdir).as_deref(),
+            Some("/tmp/.mount_snapst_other/lib")
+        );
     }
 }

@@ -13,7 +13,9 @@ use crate::config::{
 use crate::error::{AppError, AppResult};
 use crate::models::{DownloadProgress, MediaMetadata, PlaylistEntry, SearchResult};
 use crate::platform::process::{configure_tokio_command, kill_process_tree, JobObjectGuard};
-use crate::services::binaries::{find_ytdlp, get_browser_cookie_arg, has_node_runtime};
+use crate::services::binaries::{
+    find_ffmpeg, find_ytdlp, get_browser_cookie_arg, has_node_runtime,
+};
 use crate::services::metadata::extract_og_metadata;
 use crate::services::security::{
     is_explicit_playlist_url, is_private_youtube_playlist, is_youtube_host, normalize_social_url,
@@ -598,6 +600,7 @@ pub fn build_download_args(
     mode: &str,
     quality: &str,
     audio_format: Option<&str>,
+    ffmpeg_path: Option<&Path>,
 ) -> Vec<String> {
     let template_name = if mode == "audio" {
         "%(artist,uploader)s - %(title)s.%(ext)s"
@@ -612,6 +615,12 @@ pub fn build_download_args(
         output_template,
         "--no-overwrites".to_string(),
     ];
+
+    if let Some(ffmpeg) = ffmpeg_path {
+        let ffmpeg_loc = ffmpeg.parent().unwrap_or(ffmpeg);
+        args.push("--ffmpeg-location".to_string());
+        args.push(ffmpeg_loc.to_string_lossy().to_string());
+    }
 
     if has_node_runtime() {
         args.push("--js-runtimes".to_string());
@@ -718,12 +727,15 @@ pub async fn run_ytdlp_download<F>(
         return;
     }
 
+    let ffmpeg_path = find_ffmpeg(state.app_data_dir.as_deref(), state.resource_dir.as_deref());
+
     let args = build_download_args(
         &clean_url,
         &output_dir,
         &mode,
         &quality,
         audio_format.as_deref(),
+        ffmpeg_path.as_deref(),
     );
 
     let mut cmd = Command::new(&ytdlp_path);
@@ -963,12 +975,15 @@ mod tests {
             "audio",
             "mp3",
             Some("mp3"),
+            Some(Path::new("/usr/bin/ffmpeg")),
         );
         let sep_idx = args.iter().position(|a| a == "--").unwrap();
         assert_eq!(
             args[sep_idx + 1],
             "https://www.youtube.com/playlist?list=WL"
         );
+        let ff_idx = args.iter().position(|a| a == "--ffmpeg-location").unwrap();
+        assert_eq!(args[ff_idx + 1], "/usr/bin");
         assert!(args.contains(&"--yes-playlist".to_string()));
         assert!(args.contains(&"--audio-quality".to_string()));
         assert!(args.contains(&"--convert-thumbnails".to_string()));

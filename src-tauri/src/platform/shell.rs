@@ -100,7 +100,9 @@ pub fn open_in_file_manager(raw_path: &str) -> AppResult<()> {
         if canonical.is_file() {
             if let Ok(file_url) = url::Url::from_file_path(&canonical) {
                 let uri_arg = format!("array:string:{}", file_url);
-                let dbus_ok = Command::new("dbus-send")
+                let mut dbus_cmd = Command::new("dbus-send");
+                crate::platform::process::sanitize_appimage_env_std(&mut dbus_cmd);
+                let dbus_ok = dbus_cmd
                     .args([
                         "--session",
                         "--print-reply",
@@ -128,7 +130,9 @@ pub fn open_in_file_manager(raw_path: &str) -> AppResult<()> {
             canonical.as_path()
         };
 
-        Command::new("xdg-open")
+        let mut xdg_cmd = Command::new("xdg-open");
+        crate::platform::process::sanitize_appimage_env_std(&mut xdg_cmd);
+        xdg_cmd
             .arg(target_dir)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())

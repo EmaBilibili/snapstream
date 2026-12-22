@@ -1,6 +1,6 @@
 pkgbase = snapstream-bin
 	pkgdesc = Descargador multimedia y gestor de música multiplataforma (YouTube, Instagram, Facebook, TikTok)
-	pkgver = 0.2.2
+	pkgver = 0.2.3
 	pkgrel = 1
 	url = https://github.com/EmaBilibili/snapstream
 	arch = x86_64
@@ -13,7 +13,7 @@ pkgbase = snapstream-bin
 	provides = snapstream
 	conflicts = snapstream
 	options = !strip
-	source = snapstream-bin-0.2.2.AppImage::https://github.com/EmaBilibili/snapstream/releases/download/v0.2.2/SnapStream_0.2.2_amd64.AppImage
+	source = snapstream-bin-0.2.3.AppImage::https://github.com/EmaBilibili/snapstream/releases/download/v0.2.3/SnapStream_0.2.3_amd64.AppImage
 	source = snapstream.desktop
 	sha256sums = SKIP
 	sha256sums = dceea178716d63b8a954b975435f188cf23145691ac791bac184e8310b5be6ef
