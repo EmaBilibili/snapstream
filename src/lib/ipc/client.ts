@@ -6,6 +6,7 @@ import type {
   EnvironmentInfo,
   MediaMetadata,
   PingResponse,
+  PlatformOs,
   ReleaseInfo,
   RemoteDownloadAccepted,
   RemoteDownloadPayload,
@@ -206,7 +207,7 @@ export async function getAppVersion(): Promise<string> {
   try {
     return await getVersion();
   } catch {
-    return "0.2.3";
+    return "0.2.4";
   }
 }
 
@@ -221,7 +222,8 @@ export interface NativeUpdateHandle {
  * Gracefully checks the native Tauri desktop updater plugin.
  * Returns null when unsupported (e.g. Android, dev preview, missing signature/endpoint).
  */
-export async function checkNativeUpdate(): Promise<NativeUpdateHandle | null> {
+export async function checkNativeUpdate(os?: PlatformOs): Promise<NativeUpdateHandle | null> {
+  if (os === "android") return null;
   try {
     const updater = await import("@tauri-apps/plugin-updater");
     const update = await updater.check();

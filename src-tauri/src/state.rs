@@ -63,12 +63,42 @@ pub struct AppState {
     pub resource_dir: Option<PathBuf>,
 }
 
-impl AppState {
-    pub fn new(app_data_dir: Option<PathBuf>, resource_dir: Option<PathBuf>) -> Self {
-        let http_client = reqwest::Client::builder()
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn build_webpki_http_client() -> reqwest::Client {
+    let root_store =
+        rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let mut tls_config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("rustls default protocol versions must be valid")
+        .with_root_certificates(root_store)
+        .with_no_client_auth();
+    tls_config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .tls_backend_preconfigured(tls_config)
+        .build()
+        .expect("webpki-roots reqwest client must build cleanly")
+}
+
+fn build_http_client() -> reqwest::Client {
+    #[cfg(target_os = "android")]
+    {
+        build_webpki_http_client()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+            .unwrap_or_else(|_| reqwest::Client::new())
+    }
+}
+
+impl AppState {
+    pub fn new(app_data_dir: Option<PathBuf>, resource_dir: Option<PathBuf>) -> Self {
+        let http_client = build_http_client();
 
         let token = load_or_create_token(app_data_dir.as_deref());
 
@@ -240,4 +270,14 @@ pub fn constant_time_eq(a: &str, b: &str) -> bool {
         diff |= x ^ y;
     }
     diff == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_webpki_http_client;
+
+    #[test]
+    fn android_webpki_http_client_builds_without_platform_verifier_panic() {
+        let _client = build_webpki_http_client();
+    }
 }

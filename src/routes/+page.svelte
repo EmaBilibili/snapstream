@@ -52,7 +52,9 @@
       media.markFinishedByUrl(url, matchedFile);
     });
 
-    void Promise.allSettled([settings.init(), downloads.init(), updater.init()]);
+    void Promise.allSettled([settings.init(), downloads.init(), updater.init()]).then(() => {
+      void updater.check(false, settings.environment?.os);
+    });
 
     const handleKeydown = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey)) return;
@@ -85,7 +87,7 @@
     onpickfolder={pickFolder}
     onopenremote={() => (showRemoteModal = true)}
     onopenserver={() => (showServerModal = true)}
-    oncheckupdate={() => updater.check(true)}
+    oncheckupdate={() => updater.check(true, settings.environment?.os)}
   />
 
   <main class="flex-1 min-w-0 flex flex-col">

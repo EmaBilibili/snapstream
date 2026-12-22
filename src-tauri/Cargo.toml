@@ -1,6 +1,6 @@
 [package]
 name = "snapstream"
-version = "0.2.3"
+version = "0.2.4"
 description = "Cross-platform media downloader and remote music manager"
 authors = ["EmaBilibili"]
 edition = "2021"
@@ -37,6 +37,8 @@ tokio = { version = "1.53.2", features = [
 ] }
 tokio-util = "0.7"
 reqwest = { version = "0.13.5", features = ["json"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+webpki-roots = "1"
 scraper = "0.27.0"
 which = "8.0.6"
 dirs = "7"

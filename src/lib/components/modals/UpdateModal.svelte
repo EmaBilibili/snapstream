@@ -18,8 +18,12 @@
   async function openExternal(url: string) {
     try {
       await openUrl(url);
-    } catch {
-      toast.warning("No se pudo abrir el enlace externo");
+    } catch (err: unknown) {
+      const opened = window.open(url, "_blank", "noopener,noreferrer");
+      if (!opened) {
+        const detail = err instanceof Error ? err.message : String(err);
+        toast.warning(`No se pudo abrir el enlace externo: ${detail}`);
+      }
     }
   }
 
@@ -145,6 +149,11 @@
           <Download class="w-4 h-4" />
           <span>{primaryAsset.label}</span>
         </button>
+        {#if primaryAsset.kind === "apk"}
+          <p class="text-[11px] leading-relaxed text-[#a1a1aa] px-1">
+            Se descargará el nuevo APK; al abrirlo se instalará sobre esta versión conservando tu configuración.
+          </p>
+        {/if}
       {/if}
 
       {#if secondaryAssets.length > 0 || release}

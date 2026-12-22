@@ -17,7 +17,7 @@ export interface RecommendedAsset {
 }
 
 class UpdaterStore {
-  currentVersion = $state("0.2.3");
+  currentVersion = $state("0.2.4");
   latestRelease = $state<ReleaseInfo | null>(null);
   isChecking = $state(false);
   updateError = $state<string | null>(null);
@@ -43,11 +43,20 @@ class UpdaterStore {
     this.currentVersion = await getAppVersion();
   }
 
+  private resolveOs(os?: PlatformOs): PlatformOs | undefined {
+    if (os) return os;
+    if (typeof navigator !== "undefined" && /android/i.test(navigator.userAgent)) {
+      return "android";
+    }
+    return undefined;
+  }
+
   getRecommendedAsset(os: PlatformOs | undefined, release: ReleaseInfo): RecommendedAsset {
-    if (os === "android" && release.apk_url) {
+    const resolvedOs = this.resolveOs(os);
+    if (resolvedOs === "android" && release.apk_url) {
       return { label: "Descargar APK (Android)", url: release.apk_url, kind: "apk" };
     }
-    if (os === "windows") {
+    if (resolvedOs === "windows") {
       if (release.exe_url) {
         return { label: "Descargar instalador (.exe)", url: release.exe_url, kind: "exe" };
       }
@@ -55,7 +64,7 @@ class UpdaterStore {
         return { label: "Descargar instalador (.msi)", url: release.msi_url, kind: "msi" };
       }
     }
-    if (os === "linux") {
+    if (resolvedOs === "linux") {
       if (release.appimage_url) {
         return { label: "Descargar AppImage (Linux)", url: release.appimage_url, kind: "appimage" };
       }
@@ -92,14 +101,14 @@ class UpdaterStore {
     return candidates;
   }
 
-  async check(openModal = true): Promise<void> {
+  async check(openModal = true, os?: PlatformOs): Promise<void> {
     if (this.isChecking) return;
     this.isChecking = true;
     this.updateError = null;
 
     try {
       const [nativeResult, releaseResult] = await Promise.allSettled([
-        checkNativeUpdate(),
+        checkNativeUpdate(this.resolveOs(os)),
         checkLatestRelease()
       ]);
 
