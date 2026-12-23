@@ -3,6 +3,7 @@
     AlertTriangle,
     Ban,
     Check,
+    CloudOff,
     FolderOpen,
     Image as ImageIcon,
     Loader2,
@@ -24,6 +25,7 @@
 
   let { item, onsearchalternative }: Props = $props();
   let isActive = $derived(isActiveStatus(item.status));
+  let isPendingSync = $derived(item.status === "pending_sync");
 
   let statusLabel = $derived.by(() => {
     switch (item.status) {
@@ -33,6 +35,8 @@
         return `${Math.round(item.percent)}%`;
       case "processing":
         return item.mode === "audio" ? "Tags ID3" : "Remux";
+      case "pending_sync":
+        return "Esperando red";
       case "finished":
         return "Completada";
       case "skipped":
@@ -49,9 +53,11 @@
   class={`studio-elevated p-3.5 sm:p-4 space-y-3 transition-colors ${
     isActive
       ? "border-indigo-400/35 bg-[#15192a]"
-      : item.status === "error"
-        ? "border-rose-500/30"
-        : "hover:border-white/14"
+      : isPendingSync
+        ? "border-amber-500/35 bg-[#1a1610]"
+        : item.status === "error"
+          ? "border-rose-500/30"
+          : "hover:border-white/14"
   }`}
 >
   <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -60,14 +66,18 @@
         class={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border ${
           item.status === "error"
             ? "border-rose-500/35 bg-rose-500/12 text-rose-300"
-            : item.status === "finished" || item.status === "skipped"
-              ? "border-emerald-500/30 bg-emerald-500/12 text-emerald-300"
-              : isActive
-                ? "border-indigo-400/35 bg-indigo-500/15 text-indigo-200"
-                : "border-white/10 bg-white/5 text-[#a1a1aa]"
+            : isPendingSync
+              ? "border-amber-500/35 bg-amber-500/12 text-amber-300"
+              : item.status === "finished" || item.status === "skipped"
+                ? "border-emerald-500/30 bg-emerald-500/12 text-emerald-300"
+                : isActive
+                  ? "border-indigo-400/35 bg-indigo-500/15 text-indigo-200"
+                  : "border-white/10 bg-white/5 text-[#a1a1aa]"
         }`}
       >
-        {#if item.mode === "audio"}
+        {#if isPendingSync}
+          <CloudOff class="w-4.5 h-4.5" />
+        {:else if item.mode === "audio"}
           <Music class="w-4.5 h-4.5" />
         {:else if item.mode === "image"}
           <ImageIcon class="w-4.5 h-4.5" />
@@ -93,7 +103,7 @@
           <span class="uppercase font-medium text-[#e4e4e7]">{item.mode}</span>
           <span class="font-tech">{item.quality}</span>
           {#if item.speed}
-            <span class="font-tech">· {item.speed}</span>
+            <span class={`font-tech ${isPendingSync ? "text-amber-300" : ""}`}>· {item.speed}</span>
           {/if}
           {#if item.eta && isActive}
             <span class="font-tech">· ETA {item.eta}</span>
@@ -106,7 +116,7 @@
     </div>
 
     <!-- Per-item Controls -->
-    <div class="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
+    <div class="flex flex-wrap items-center gap-1.5 shrink-0 self-end sm:self-center">
       {#if isActive}
         <span class="inline-flex items-center gap-1.5 rounded-lg border border-indigo-400/30 bg-indigo-500/15 px-2.5 py-1.5 font-tech text-xs font-medium text-indigo-100">
           <Loader2 class="w-3.5 h-3.5 animate-spin" />
@@ -121,6 +131,29 @@
         >
           <Square class="w-3 h-3 fill-current" />
           <span>Cancelar</span>
+        </button>
+      {:else if isPendingSync}
+        <span class="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/15 px-2.5 py-1 text-[11px] font-medium text-amber-200">
+          <CloudOff class="w-3 h-3" />
+          <span>{statusLabel}</span>
+        </span>
+        <button
+          type="button"
+          onclick={() => downloads.retry(item)}
+          title="Reintentar envío ahora"
+          class="inline-flex items-center gap-1 rounded-lg border border-indigo-400/40 bg-indigo-500/20 hover:bg-indigo-500/30 px-2.5 py-1.5 text-xs font-medium text-indigo-100 transition-colors cursor-pointer"
+        >
+          <RotateCcw class="w-3.5 h-3.5" />
+          <span>Reintentar ahora</span>
+        </button>
+        <button
+          type="button"
+          onclick={() => downloads.cancel(item.id)}
+          aria-label={`Cancelar ${item.title}`}
+          title="Cancelar envío pendiente"
+          class="inline-flex items-center gap-1 rounded-lg border border-white/12 bg-white/5 hover:bg-rose-500/20 hover:border-rose-500/35 px-2 py-1.5 text-xs font-medium text-[#e4e4e7] hover:text-rose-200 transition-colors cursor-pointer"
+        >
+          <Square class="w-3 h-3 fill-current" />
         </button>
       {:else if item.status === "finished" || item.status === "skipped"}
         <span class="inline-flex items-center gap-1 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-2 py-1 text-[11px] font-medium text-emerald-300">

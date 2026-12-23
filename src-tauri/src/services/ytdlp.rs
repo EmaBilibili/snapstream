@@ -601,6 +601,7 @@ pub fn build_download_args(
     quality: &str,
     audio_format: Option<&str>,
     ffmpeg_path: Option<&Path>,
+    sponsorblock_enabled: bool,
 ) -> Vec<String> {
     let template_name = if mode == "audio" {
         "%(artist,uploader)s - %(title)s.%(ext)s"
@@ -614,6 +615,11 @@ pub fn build_download_args(
         "-o".to_string(),
         output_template,
         "--no-overwrites".to_string(),
+        "--no-mtime".to_string(),
+        "--socket-timeout".to_string(),
+        "15".to_string(),
+        "--retries".to_string(),
+        "3".to_string(),
     ];
 
     if let Some(ffmpeg) = ffmpeg_path {
@@ -644,18 +650,25 @@ pub fn build_download_args(
 
     if mode == "audio" {
         let fmt = audio_format.unwrap_or("mp3");
+        let audio_quality = if fmt == "mp3" { "320K" } else { "0" };
         args.extend([
             "-x".to_string(),
             "--audio-format".to_string(),
             fmt.to_string(),
             "--audio-quality".to_string(),
-            "0".to_string(),
+            audio_quality.to_string(),
             "--embed-metadata".to_string(),
             "--embed-thumbnail".to_string(),
             "--convert-thumbnails".to_string(),
             "jpg".to_string(),
-            "--sponsorblock-remove".to_string(),
-            "music_offtopic".to_string(),
+        ]);
+        if sponsorblock_enabled {
+            args.extend([
+                "--sponsorblock-remove".to_string(),
+                "music_offtopic".to_string(),
+            ]);
+        }
+        args.extend([
             "--parse-metadata".to_string(),
             "%(uploader,channel)s:%(artist)s".to_string(),
             "--parse-metadata".to_string(),
@@ -736,6 +749,7 @@ pub async fn run_ytdlp_download<F>(
         &quality,
         audio_format.as_deref(),
         ffmpeg_path.as_deref(),
+        state.is_sponsorblock_enabled(),
     );
 
     let mut cmd = Command::new(&ytdlp_path);
@@ -976,6 +990,7 @@ mod tests {
             "mp3",
             Some("mp3"),
             Some(Path::new("/usr/bin/ffmpeg")),
+            false,
         );
         let sep_idx = args.iter().position(|a| a == "--").unwrap();
         assert_eq!(
@@ -985,8 +1000,36 @@ mod tests {
         let ff_idx = args.iter().position(|a| a == "--ffmpeg-location").unwrap();
         assert_eq!(args[ff_idx + 1], "/usr/bin");
         assert!(args.contains(&"--yes-playlist".to_string()));
-        assert!(args.contains(&"--audio-quality".to_string()));
+        assert!(args.contains(&"--no-mtime".to_string()));
+        let timeout_idx = args.iter().position(|a| a == "--socket-timeout").unwrap();
+        assert_eq!(args[timeout_idx + 1], "15");
+        let retries_idx = args.iter().position(|a| a == "--retries").unwrap();
+        assert_eq!(args[retries_idx + 1], "3");
+        let q_idx = args.iter().position(|a| a == "--audio-quality").unwrap();
+        assert_eq!(args[q_idx + 1], "320K");
+        assert!(!args.contains(&"--sponsorblock-remove".to_string()));
         assert!(args.contains(&"--convert-thumbnails".to_string()));
         assert!(args.contains(&"--playlist-end".to_string()));
+    }
+
+    #[test]
+    fn build_args_opt_in_sponsorblock_and_opus_quality() {
+        let args = build_download_args(
+            "https://www.youtube.com/watch?v=abc123",
+            Path::new("/tmp/music"),
+            "audio",
+            "opus",
+            Some("opus"),
+            None,
+            true,
+        );
+        let sb_idx = args
+            .iter()
+            .position(|a| a == "--sponsorblock-remove")
+            .unwrap();
+        assert_eq!(args[sb_idx + 1], "music_offtopic");
+        let q_idx = args.iter().position(|a| a == "--audio-quality").unwrap();
+        assert_eq!(args[q_idx + 1], "0");
+        assert!(args.contains(&"--no-mtime".to_string()));
     }
 }

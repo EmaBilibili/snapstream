@@ -1,6 +1,6 @@
 [package]
 name = "snapstream"
-version = "0.2.4"
+version = "0.3.0"
 description = "Cross-platform media downloader and remote music manager"
 authors = ["EmaBilibili"]
 edition = "2021"
@@ -45,6 +45,7 @@ dirs = "7"
 thiserror = "2"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
+md-5 = "0.10"
 walkdir = "2"
 percent-encoding = "2"
 http = "1"

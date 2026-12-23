@@ -13,8 +13,9 @@ pub async fn ping_remote_server(
     state: State<'_, AppState>,
     pc_ip: String,
     token: Option<String>,
+    timeout_ms: Option<u64>,
 ) -> AppResult<PingResponse> {
-    remote_client::ping_remote(&state.http_client, &pc_ip, token.as_deref()).await
+    remote_client::ping_remote(&state.http_client, &pc_ip, token.as_deref(), timeout_ms).await
 }
 
 #[tauri::command]

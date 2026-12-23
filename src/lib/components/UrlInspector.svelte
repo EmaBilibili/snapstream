@@ -33,10 +33,10 @@
   let { onpickfolder, onopenremote, onredirectsearch }: Props = $props();
 
   const audioOptions: SelectOption[] = [
+    { value: "opus", label: "OPUS (Rápido · Ideal Symfonium)", hint: "Mejor relación calidad / tamaño" },
+    { value: "m4a", label: "M4A (AAC · Remux rápido)", hint: "Alta eficiencia para móvil y Apple" },
     { value: "mp3", label: "MP3 320 kbps", hint: "Universal + etiquetas ID3 y carátula" },
-    { value: "m4a", label: "M4A (AAC)", hint: "Alta eficiencia para móvil y Apple" },
     { value: "flac", label: "FLAC Lossless", hint: "Sin pérdida de calidad" },
-    { value: "opus", label: "OPUS", hint: "Mejor relación calidad / tamaño" },
     { value: "wav", label: "WAV", hint: "PCM sin comprimir" }
   ];
 
@@ -245,7 +245,7 @@
         value={media.selectedQuality}
         options={qualityOptions}
         ariaLabel="Calidad de descarga"
-        onchange={(val) => (media.selectedQuality = val)}
+        onchange={(val) => media.setQuality(val)}
       />
 
       <!-- Destination Folder / Remote Host Button -->

@@ -18,11 +18,24 @@ import {
   extractErrorMessage,
   isHttpUrl,
   isLikelyImageUrl,
-  isMusicPlatformUrl
+  isMusicPlatformUrl,
+  isNetworkOrTimeoutError
 } from "$lib/utils/format";
+import { readStorage, writeStorage } from "$lib/utils/storage";
 import { downloads } from "./downloads.svelte";
 import { settings } from "./settings.svelte";
 import { toast } from "./toast.svelte";
+
+const AUDIO_FORMAT_KEY = "snapstream_audio_format";
+const VALID_AUDIO_FORMATS = new Set(["opus", "m4a", "mp3", "flac", "wav"]);
+
+function readInitialAudioFormat(): string {
+  const saved = readStorage(AUDIO_FORMAT_KEY);
+  if (saved && VALID_AUDIO_FORMATS.has(saved)) {
+    return saved;
+  }
+  return "opus";
+}
 
 function entryKey(entry: PlaylistEntry): string {
   return entry.url || entry.id || entry.title;
@@ -32,11 +45,17 @@ function searchKey(item: SearchResult): string {
   return item.url || item.id;
 }
 
+function isAndroidDevice(): boolean {
+  if (settings.environment?.os === "android") return true;
+  return typeof navigator !== "undefined" && /android/i.test(navigator.userAgent);
+}
+
 class MediaStore {
   urlInput = $state("");
   searchQuery = $state("");
   selectedMode = $state<DownloadMode>("video");
   selectedQuality = $state("best");
+  preferredAudioFormat = $state<string>(readInitialAudioFormat());
 
   currentPreview = $state<MediaMetadata | null>(null);
   isLoadingInfo = $state(false);
@@ -112,9 +131,17 @@ class MediaStore {
 
   setMode(mode: DownloadMode): void {
     this.selectedMode = mode;
-    if (mode === "audio") this.selectedQuality = "mp3";
+    if (mode === "audio") this.selectedQuality = this.preferredAudioFormat;
     else if (mode === "image") this.selectedQuality = "original";
     else this.selectedQuality = "best";
+  }
+
+  setQuality(quality: string): void {
+    this.selectedQuality = quality;
+    if (this.selectedMode === "audio" && VALID_AUDIO_FORMATS.has(quality)) {
+      this.preferredAudioFormat = quality;
+      writeStorage(AUDIO_FORMAT_KEY, quality);
+    }
   }
 
   clearUrl(): void {
@@ -137,7 +164,41 @@ class MediaStore {
     this.isSearching = false;
   }
 
-  async inspectUrl(overrideUrl?: string): Promise<"inspected" | "redirect-search" | "empty" | "error"> {
+  private async runRemoteWithFailover<T>(
+    action: (host: string, token: string | undefined) => Promise<T>
+  ): Promise<T> {
+    if (!settings.hasRemoteConfig) {
+      throw new Error("Configura la dirección de tu PC remota primero.");
+    }
+
+    const token = settings.remoteToken.trim() || undefined;
+    const host = await settings.resolveActiveRemoteHost();
+    if (!host) {
+      throw new Error(
+        "No se pudo conectar con la PC remota. Verifica tu red local, HTTPS público o Tailscale."
+      );
+    }
+
+    try {
+      return await action(host, token);
+    } catch (err: unknown) {
+      if (isNetworkOrTimeoutError(err) && settings.remoteNetworkPreset === "auto") {
+        settings.invalidateRemoteRoute();
+        const retryHost = await settings.resolveActiveRemoteHost(true);
+        if (retryHost) {
+          return await action(retryHost, token);
+        }
+        throw new Error(
+          "Sin conexión con la PC remota tras probar LAN, HTTPS y Tailscale."
+        );
+      }
+      throw err;
+    }
+  }
+
+  async inspectUrl(
+    overrideUrl?: string
+  ): Promise<"inspected" | "redirect-search" | "empty" | "error"> {
     if (overrideUrl !== undefined) {
       this.urlInput = overrideUrl;
     }
@@ -164,15 +225,15 @@ class MediaStore {
 
     try {
       let data: MediaMetadata;
-      const host = settings.remotePcIp.trim();
-      const token = settings.remoteToken.trim() || undefined;
 
-      if (settings.downloadTarget === "remote" && host) {
-        try {
-          data = await getRemoteMediaInfo(host, raw, token);
-        } catch {
-          data = await getMediaInfo(raw);
-        }
+      if (settings.downloadTarget === "remote") {
+        data = await this.runRemoteWithFailover((host, token) =>
+          getRemoteMediaInfo(host, raw, token)
+        );
+      } else if (isAndroidDevice()) {
+        throw new Error(
+          "En Android las inspecciones deben enviarse a tu PC remota. Activa Destino → Remoto."
+        );
       } else {
         data = await getMediaInfo(raw);
       }
@@ -189,9 +250,7 @@ class MediaStore {
       if (data.is_playlist && data.entries.length > 0) {
         void this.checkLibraryForPlaylist(data.entries);
       } else if (!data.is_playlist) {
-        void this.checkLibrary([
-          { id: raw, title: data.title, uploader: data.uploader }
-        ]);
+        void this.checkLibrary([{ id: raw, title: data.title, uploader: data.uploader }]);
       }
 
       return "inspected";
@@ -221,15 +280,15 @@ class MediaStore {
 
     try {
       let results: SearchResult[];
-      const host = settings.remotePcIp.trim();
-      const token = settings.remoteToken.trim() || undefined;
 
-      if (settings.downloadTarget === "remote" && host) {
-        try {
-          results = await searchRemoteMusic(host, q, token);
-        } catch {
-          results = await searchMusic(q);
-        }
+      if (settings.downloadTarget === "remote") {
+        results = await this.runRemoteWithFailover((host, token) =>
+          searchRemoteMusic(host, q, token)
+        );
+      } else if (isAndroidDevice()) {
+        throw new Error(
+          "En Android la búsqueda debe enviarse a tu PC remota. Activa Destino → Remoto."
+        );
       } else {
         results = await searchMusic(q);
       }
@@ -299,11 +358,13 @@ class MediaStore {
     this.isCheckingLibrary = true;
 
     try {
-      const host = settings.remotePcIp.trim();
       const token = settings.remoteToken.trim() || undefined;
       let results;
 
-      if (settings.downloadTarget === "remote" && host) {
+      if (settings.downloadTarget === "remote") {
+        if (!settings.hasRemoteConfig) return;
+        const host = await settings.resolveActiveRemoteHost();
+        if (!host) return;
         results = await checkRemoteTracksExist(host, tracks, token);
       } else if (settings.downloadDir) {
         results = await checkTracksExist(settings.downloadDir, tracks);
@@ -335,10 +396,7 @@ class MediaStore {
     const raw = this.urlInput.trim();
     if (!raw) return;
 
-    if (
-      !this.currentPreview &&
-      (raw.includes("playlist") || raw.includes("list="))
-    ) {
+    if (!this.currentPreview && (raw.includes("playlist") || raw.includes("list="))) {
       await this.inspectUrl(raw);
     }
 
@@ -374,9 +432,9 @@ class MediaStore {
   private async dispatchPlaylistBatch(onNeedsRemoteConfig: () => void): Promise<void> {
     if (this.isBatchDispatching || !this.currentPreview) return;
 
-    if (settings.downloadTarget === "remote" && !settings.remotePcIp.trim()) {
+    if (settings.downloadTarget === "remote" && !settings.hasRemoteConfig) {
       onNeedsRemoteConfig();
-      toast.warning("Configura la IP de tu PC remota primero");
+      toast.warning("Configura la IP o dominio de tu PC remota primero");
       return;
     }
 
@@ -395,7 +453,12 @@ class MediaStore {
     this.batchTotal = pending.length;
 
     const mode = this.selectedMode === "image" ? "audio" : this.selectedMode;
-    const quality = mode === "audio" ? (this.selectedQuality === "original" ? "mp3" : this.selectedQuality) : this.selectedQuality;
+    const quality =
+      mode === "audio"
+        ? this.selectedQuality === "original"
+          ? this.preferredAudioFormat
+          : this.selectedQuality
+        : this.selectedQuality;
 
     if (skipped > 0) {
       toast.info(`Omitiendo ${skipped} existentes. Encolando ${pending.length} nuevas…`);
@@ -403,6 +466,7 @@ class MediaStore {
       toast.info(`Encolando ${pending.length} pistas de la playlist…`);
     }
 
+    let queuedOffline = 0;
     try {
       for (const entry of pending) {
         if (this.cancelBatchFlag) {
@@ -423,6 +487,7 @@ class MediaStore {
             onNeedsRemoteConfig();
             break;
           }
+          if (res.queuedOffline) queuedOffline += 1;
         } else {
           await downloads.startLocal({
             url: entry.url,
@@ -438,7 +503,13 @@ class MediaStore {
         await new Promise<void>((resolve) => setTimeout(resolve, 80));
       }
       if (!this.cancelBatchFlag && this.batchSent > 0) {
-        toast.success(`${this.batchSent} pistas añadidas a la cola`);
+        if (queuedOffline > 0) {
+          toast.info(
+            `${this.batchSent} pistas procesadas (${queuedOffline} esperando red para sincronizar)`
+          );
+        } else {
+          toast.success(`${this.batchSent} pistas añadidas a la cola`);
+        }
       }
     } finally {
       this.isBatchDispatching = false;
@@ -451,7 +522,7 @@ class MediaStore {
     mode: "audio" | "video",
     onNeedsRemoteConfig: () => void
   ): Promise<void> {
-    const quality = mode === "audio" ? "mp3" : "best";
+    const quality = mode === "audio" ? this.preferredAudioFormat : "best";
     if (settings.downloadTarget === "remote") {
       const res = await downloads.startRemote({
         url: item.url,

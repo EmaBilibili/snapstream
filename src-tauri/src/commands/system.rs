@@ -1,10 +1,13 @@
 use tauri::{AppHandle, Manager, State};
 
 use crate::error::AppResult;
-use crate::models::{EnvironmentInfo, ReleaseInfo, ServerInfo, UpdateYtdlpResult};
+use crate::models::{
+    EnvironmentInfo, NavidromeScanResult, ReleaseInfo, ServerConfigPatch, ServerConfigView,
+    ServerInfo, UpdateYtdlpResult,
+};
 use crate::platform::shell;
 use crate::server::{get_primary_local_ip, list_local_ips};
-use crate::services::{binaries, updater};
+use crate::services::{binaries, navidrome, updater};
 use crate::state::AppState;
 
 fn current_os_name() -> &'static str {
@@ -79,10 +82,13 @@ pub async fn update_ytdlp(state: State<'_, AppState>) -> AppResult<UpdateYtdlpRe
 }
 
 #[tauri::command]
-pub fn get_server_info(app: AppHandle, state: State<'_, AppState>) -> ServerInfo {
+pub fn get_server_info(state: State<'_, AppState>) -> ServerInfo {
     let ip = get_primary_local_ip();
     let ips = list_local_ips();
-    let default_remote_dir = get_default_download_dir(app);
+    let default_remote_dir = state
+        .effective_remote_download_dir()
+        .to_string_lossy()
+        .to_string();
 
     ServerInfo {
         ip,
@@ -93,6 +99,34 @@ pub fn get_server_info(app: AppHandle, state: State<'_, AppState>) -> ServerInfo
         version: env!("CARGO_PKG_VERSION").to_string(),
         default_remote_dir,
     }
+}
+
+#[tauri::command]
+pub fn get_server_config(state: State<'_, AppState>) -> ServerConfigView {
+    state.server_config_view()
+}
+
+#[tauri::command]
+pub fn save_server_config(
+    state: State<'_, AppState>,
+    remote_download_dir: Option<String>,
+    navidrome_url: Option<String>,
+    navidrome_user: Option<String>,
+    navidrome_password: Option<String>,
+    sponsorblock_enabled: Option<bool>,
+) -> AppResult<ServerConfigView> {
+    state.update_server_config(ServerConfigPatch {
+        remote_download_dir,
+        navidrome_url,
+        navidrome_user,
+        navidrome_password,
+        sponsorblock_enabled,
+    })
+}
+
+#[tauri::command]
+pub async fn trigger_navidrome_scan(state: State<'_, AppState>) -> AppResult<NavidromeScanResult> {
+    navidrome::trigger_scan(&state).await
 }
 
 #[tauri::command]

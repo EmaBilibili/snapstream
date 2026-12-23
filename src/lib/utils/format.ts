@@ -73,3 +73,25 @@ export function extractErrorMessage(err: unknown): string {
   }
   return "Error desconocido";
 }
+
+const NON_RETRYABLE_CODE_RE =
+  /^(?:UNAUTHORIZED|AUTH_ERROR|FORBIDDEN|BAD_REQUEST|INVALID_INPUT|VALIDATION_ERROR|HTTP_4(?:00|01|03|04|22))$/i;
+
+const NON_RETRYABLE_MSG_RE =
+  /\b(?:401|403|400|404|422)\b|unauthorized|forbidden|token\s+inv|autentic|bad\s+request|invalid\s+url|url\s+no\s+v[aá]lida|unsupported\s+url/i;
+
+const NETWORK_ERR_RE =
+  /timeout|timed\s*out|tiempo\s+de\s+espera|network|offline|sin\s+conexi[oó]n|connection|conexi[oó]n|refused|rechazad|reset|unreachable|inalcanzable|dns|lookup|resolve|broken\s+pipe|\beof\b|failed\s+to\s+fetch|econn|enotfound|etimedout|ehostunreach|enetunreach|\b50[234]\b|error\s+sending\s+request|connect/i;
+
+export function isNetworkOrTimeoutError(err: unknown): boolean {
+  let code = "";
+  if (typeof err === "object" && err !== null) {
+    const rec = err as Record<string, unknown>;
+    if (typeof rec.code === "string") code = rec.code;
+  }
+  const msg = extractErrorMessage(err);
+
+  if (code && NON_RETRYABLE_CODE_RE.test(code)) return false;
+  if (NON_RETRYABLE_MSG_RE.test(msg)) return false;
+  return NETWORK_ERR_RE.test(code) || NETWORK_ERR_RE.test(msg);
+}

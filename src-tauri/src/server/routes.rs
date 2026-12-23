@@ -14,8 +14,7 @@ use crate::models::{
     PingResponse, RemoteDownloadPayload, RemoteDownloadQueued, RemoteTrackExistStatus,
     TrackItemQuery,
 };
-use crate::platform::shell::default_download_dir;
-use crate::services::{downloader, library, updater, ytdlp};
+use crate::services::{downloader, library, navidrome, updater, ytdlp};
 use crate::state::{constant_time_eq, AppState};
 
 pub type HttpBody = Full<Bytes>;
@@ -223,7 +222,21 @@ pub async fn handle_request(
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| format!("remote_{}", uuid::Uuid::new_v4().simple()));
 
-            let target_dir = default_download_dir().to_string_lossy().to_string();
+            if let Some(existing_status) = state.find_existing_download_status(&id) {
+                return build_json_response(
+                    StatusCode::OK,
+                    &RemoteDownloadQueued {
+                        id,
+                        status: existing_status,
+                    },
+                    cors_ref,
+                );
+            }
+
+            let target_dir = state
+                .effective_remote_download_dir()
+                .to_string_lossy()
+                .to_string();
 
             match downloader::spawn_download_task(
                 app,
@@ -335,7 +348,13 @@ pub async fn handle_request(
                 );
             };
 
-            match library::check_tracks_exist(None, tracks).await {
+            let target_dir = Some(
+                state
+                    .effective_remote_download_dir()
+                    .to_string_lossy()
+                    .to_string(),
+            );
+            match library::check_tracks_exist(target_dir, tracks).await {
                 Ok(results) => {
                     // Never leak local filesystem paths (`matched_file`) over HTTP.
                     let sanitized: Vec<RemoteTrackExistStatus> = results
@@ -350,6 +369,10 @@ pub async fn handle_request(
                 Err(e) => build_error_response(e, cors_ref),
             }
         }
+        (Method::POST, "/api/library/rescan") => match navidrome::trigger_scan(&state).await {
+            Ok(result) => build_json_response(StatusCode::OK, &result, cors_ref),
+            Err(e) => build_error_response(e, cors_ref),
+        },
         (Method::GET, "/api/release/latest") => {
             match updater::fetch_latest_release(&state.http_client).await {
                 Ok(info) => build_json_response(StatusCode::OK, &info, cors_ref),

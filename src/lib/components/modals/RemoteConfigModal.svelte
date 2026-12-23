@@ -4,14 +4,18 @@
     Check,
     Eye,
     EyeOff,
+    Globe,
     KeyRound,
     Loader2,
     Monitor,
     Radio,
+    Sparkles,
     Wifi
   } from "lucide-svelte";
+  import { pingRemoteServer } from "$lib/ipc/client";
   import { settings } from "$lib/state/settings.svelte";
   import type { NetworkPreset } from "$lib/types";
+  import { extractErrorMessage } from "$lib/utils/format";
   import Modal from "../ui/Modal.svelte";
 
   interface Props {
@@ -24,8 +28,9 @@
 
   // Isolated draft state so Cancel / X / Escape truly discards unsaved edits
   let draftLocalIp = $state("");
+  let draftPublicUrl = $state("");
   let draftTailscaleIp = $state("");
-  let draftPreset = $state<NetworkPreset>("local");
+  let draftPreset = $state<NetworkPreset>("auto");
   let draftToken = $state("");
   let showToken = $state(false);
   let testStatus = $state<{
@@ -36,6 +41,7 @@
   $effect(() => {
     if (open) {
       draftLocalIp = settings.remoteLocalIp;
+      draftPublicUrl = settings.remotePublicUrl;
       draftTailscaleIp = settings.remoteTailscaleIp;
       draftPreset = settings.remoteNetworkPreset;
       draftToken = settings.remoteToken;
@@ -44,39 +50,126 @@
     }
   });
 
-  let activeDraftIp = $derived(
-    (draftPreset === "tailscale" ? draftTailscaleIp : draftLocalIp).trim()
+  let hasAnyDraftEndpoint = $derived(
+    Boolean(draftLocalIp.trim() || draftPublicUrl.trim() || draftTailscaleIp.trim())
   );
 
-  async function runTest(ip?: string) {
-    const target = (ip ?? activeDraftIp).trim();
+  let activeDraftIp = $derived.by(() => {
+    if (draftPreset === "public") return draftPublicUrl.trim();
+    if (draftPreset === "tailscale") return draftTailscaleIp.trim();
+    if (draftPreset === "local") return draftLocalIp.trim();
+    return draftLocalIp.trim() || draftPublicUrl.trim() || draftTailscaleIp.trim();
+  });
+
+  function normalizeTarget(raw: string): string {
+    return raw.trim().replace(/\/+$/, "");
+  }
+
+  async function runSingleTest(ip: string, label?: string, timeoutMs?: number) {
+    const target = normalizeTarget(ip);
     if (!target) {
-      testStatus = { kind: "error", message: "Ingresa una dirección IP o host primero." };
+      testStatus = { kind: "error", message: "Ingresa una dirección IP o dominio primero." };
       return;
     }
-    testStatus = { kind: "testing", message: `Probando conexión con ${target}…` };
-    const result = await settings.testRemoteConnection(target, draftToken, true);
-    if (!result.ok) {
+    const token = draftToken.trim() || undefined;
+    testStatus = {
+      kind: "testing",
+      message: label ? `Probando ${label} (${target})…` : `Probando conexión con ${target}…`
+    };
+    try {
+      const res = await pingRemoteServer(target, token, timeoutMs);
+      if (res.auth_required && !res.authenticated) {
+        testStatus = {
+          kind: "auth-error",
+          message: `${label ? `${label} accesible` : "Servidor accesible"} (v${res.version}), pero el token Bearer falta o es inválido.`
+        };
+      } else {
+        testStatus = {
+          kind: "ok",
+          message: `Conectado${label ? ` vía ${label}` : ""} y autenticado (SnapStream v${res.version}).`
+        };
+      }
+    } catch (err: unknown) {
       testStatus = {
         kind: "error",
-        message: result.error || `No se pudo conectar con ${target}.`
-      };
-    } else if (result.authRequired && !result.authenticated) {
-      testStatus = {
-        kind: "auth-error",
-        message: `Servidor accesible (v${result.version ?? "?"}), pero el token Bearer falta o es inválido.`
-      };
-    } else {
-      testStatus = {
-        kind: "ok",
-        message: `Conectado y autenticado (SnapStream v${result.version ?? "?"}).`
+        message: extractErrorMessage(err) || `No se pudo conectar con ${target}.`
       };
     }
+  }
+
+  async function runPresetTest() {
+    if (draftPreset !== "auto") {
+      const label =
+        draftPreset === "public"
+          ? "HTTPS"
+          : draftPreset === "tailscale"
+            ? "Tailscale"
+            : "LAN";
+      await runSingleTest(activeDraftIp, label);
+      return;
+    }
+
+    const candidates: { label: string; host: string; timeoutMs: number }[] = [];
+    if (draftLocalIp.trim()) {
+      candidates.push({ label: "LAN", host: normalizeTarget(draftLocalIp), timeoutMs: 800 });
+    }
+    if (draftPublicUrl.trim()) {
+      candidates.push({
+        label: "HTTPS",
+        host: normalizeTarget(draftPublicUrl),
+        timeoutMs: 3500
+      });
+    }
+    if (draftTailscaleIp.trim()) {
+      candidates.push({
+        label: "Tailscale",
+        host: normalizeTarget(draftTailscaleIp),
+        timeoutMs: 4000
+      });
+    }
+
+    if (candidates.length === 0) {
+      testStatus = { kind: "error", message: "Configura al menos una dirección primero." };
+      return;
+    }
+
+    const token = draftToken.trim() || undefined;
+    const failed: string[] = [];
+
+    for (const candidate of candidates) {
+      testStatus = {
+        kind: "testing",
+        message: `Probando ${candidate.label} (${candidate.host})…`
+      };
+      try {
+        const res = await pingRemoteServer(candidate.host, token, candidate.timeoutMs);
+        if (res.auth_required && !res.authenticated) {
+          testStatus = {
+            kind: "auth-error",
+            message: `Conectado vía ${candidate.label} (v${res.version}), pero el token Bearer falta o es inválido.`
+          };
+        } else {
+          testStatus = {
+            kind: "ok",
+            message: `Ruta activa: ${candidate.label} (${candidate.host}) · SnapStream v${res.version}.`
+          };
+        }
+        return;
+      } catch {
+        failed.push(candidate.label);
+      }
+    }
+
+    testStatus = {
+      kind: "error",
+      message: `No respondió ninguna ruta (${failed.join(" → ")}).`
+    };
   }
 
   function handleSave() {
     settings.saveRemoteConfig({
       localIp: draftLocalIp,
+      publicUrl: draftPublicUrl,
       tailscaleIp: draftTailscaleIp,
       preset: draftPreset,
       token: draftToken
@@ -103,7 +196,28 @@
     <!-- Active preset switcher -->
     <div class="space-y-1.5">
       <span class="block text-xs font-medium text-[#e4e4e7]">Perfil activo</span>
-      <div class="grid grid-cols-2 gap-1.5 rounded-xl border border-white/8 bg-[#090b11] p-1">
+
+      <button
+        type="button"
+        onclick={() => (draftPreset = "auto")}
+        class={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-xs font-medium transition-colors cursor-pointer ${
+          draftPreset === "auto"
+            ? "border-indigo-400/45 bg-indigo-500/18 text-indigo-100"
+            : "border-white/8 bg-[#090b11] text-[#a1a1aa] hover:border-white/16 hover:text-white"
+        }`}
+      >
+        <span class="inline-flex items-center gap-2 min-w-0">
+          <Sparkles class={`w-3.5 h-3.5 shrink-0 ${draftPreset === "auto" ? "text-indigo-300" : ""}`} />
+          <span class="truncate">Automático (LAN → HTTPS → Tailscale)</span>
+        </span>
+        <span class={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase shrink-0 ${
+          draftPreset === "auto" ? "bg-indigo-400/25 text-indigo-100" : "bg-white/8 text-[#94a3b8]"
+        }`}>
+          Recomendado
+        </span>
+      </button>
+
+      <div class="grid grid-cols-3 gap-1.5 rounded-xl border border-white/8 bg-[#090b11] p-1">
         <button
           type="button"
           onclick={() => (draftPreset = "local")}
@@ -114,7 +228,19 @@
           }`}
         >
           <Wifi class="w-3.5 h-3.5" />
-          <span>Red local (LAN)</span>
+          <span>LAN</span>
+        </button>
+        <button
+          type="button"
+          onclick={() => (draftPreset = "public")}
+          class={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-medium transition-colors cursor-pointer ${
+            draftPreset === "public"
+              ? "bg-indigo-500/18 text-indigo-200 border border-indigo-400/35"
+              : "text-[#a1a1aa] border border-transparent hover:text-white"
+          }`}
+        >
+          <Globe class="w-3.5 h-3.5" />
+          <span>HTTPS</span>
         </button>
         <button
           type="button"
@@ -126,7 +252,7 @@
           }`}
         >
           <Radio class="w-3.5 h-3.5" />
-          <span>Tailscale VPN</span>
+          <span>Tailscale</span>
         </button>
       </div>
     </div>
@@ -140,6 +266,8 @@
         </span>
         {#if draftPreset === "local"}
           <span class="text-[11px] text-emerald-300">Activo</span>
+        {:else if draftPreset === "auto"}
+          <span class="text-[11px] text-[#94a3b8]">Prioridad 1 · 800 ms</span>
         {/if}
       </label>
       <div class="flex gap-2">
@@ -148,13 +276,46 @@
           type="text"
           bind:value={draftLocalIp}
           placeholder="Ej. 192.168.1.50"
-          onkeydown={(e) => e.key === "Enter" && runTest(draftLocalIp)}
+          onkeydown={(e) => e.key === "Enter" && runSingleTest(draftLocalIp, "LAN", 2500)}
           class="flex-1 rounded-xl border border-white/10 bg-[#0d1018] px-3 py-2 font-tech text-xs text-[#f4f4f5] placeholder-[#94a3b8] focus:border-indigo-400/70 focus:outline-none"
         />
         <button
           type="button"
-          onclick={() => runTest(draftLocalIp)}
+          onclick={() => runSingleTest(draftLocalIp, "LAN", 2500)}
           disabled={testStatus.kind === "testing" || !draftLocalIp.trim()}
+          class="rounded-xl border border-white/12 bg-white/6 hover:bg-white/12 px-3 py-2 text-xs font-medium text-[#f4f4f5] transition-colors cursor-pointer disabled:opacity-40 shrink-0"
+        >
+          Probar
+        </button>
+      </div>
+    </div>
+
+    <!-- Public HTTPS URL -->
+    <div class="space-y-1.5">
+      <label for="remote-public-url" class="flex items-center justify-between text-xs font-medium text-[#e4e4e7]">
+        <span class="inline-flex items-center gap-1.5">
+          <Globe class="w-3.5 h-3.5 text-indigo-300" />
+          Dominio HTTPS público
+        </span>
+        {#if draftPreset === "public"}
+          <span class="text-[11px] text-indigo-300">Activo</span>
+        {:else if draftPreset === "auto"}
+          <span class="text-[11px] text-[#94a3b8]">Prioridad 2 · 3.5 s</span>
+        {/if}
+      </label>
+      <div class="flex gap-2">
+        <input
+          id="remote-public-url"
+          type="url"
+          bind:value={draftPublicUrl}
+          placeholder="https://snap.tu-dominio.duckdns.org"
+          onkeydown={(e) => e.key === "Enter" && runSingleTest(draftPublicUrl, "HTTPS", 4500)}
+          class="flex-1 rounded-xl border border-white/10 bg-[#0d1018] px-3 py-2 font-tech text-xs text-[#f4f4f5] placeholder-[#94a3b8] focus:border-indigo-400/70 focus:outline-none"
+        />
+        <button
+          type="button"
+          onclick={() => runSingleTest(draftPublicUrl, "HTTPS", 4500)}
+          disabled={testStatus.kind === "testing" || !draftPublicUrl.trim()}
           class="rounded-xl border border-white/12 bg-white/6 hover:bg-white/12 px-3 py-2 text-xs font-medium text-[#f4f4f5] transition-colors cursor-pointer disabled:opacity-40 shrink-0"
         >
           Probar
@@ -171,6 +332,8 @@
         </span>
         {#if draftPreset === "tailscale"}
           <span class="text-[11px] text-cyan-300">Activo</span>
+        {:else if draftPreset === "auto"}
+          <span class="text-[11px] text-[#94a3b8]">Prioridad 3 · 4 s</span>
         {/if}
       </label>
       <div class="flex gap-2">
@@ -179,12 +342,12 @@
           type="text"
           bind:value={draftTailscaleIp}
           placeholder="Ej. 100.64.0.10 o mi-pc.ts.net"
-          onkeydown={(e) => e.key === "Enter" && runTest(draftTailscaleIp)}
+          onkeydown={(e) => e.key === "Enter" && runSingleTest(draftTailscaleIp, "Tailscale", 4500)}
           class="flex-1 rounded-xl border border-white/10 bg-[#0d1018] px-3 py-2 font-tech text-xs text-[#f4f4f5] placeholder-[#94a3b8] focus:border-indigo-400/70 focus:outline-none"
         />
         <button
           type="button"
-          onclick={() => runTest(draftTailscaleIp)}
+          onclick={() => runSingleTest(draftTailscaleIp, "Tailscale", 4500)}
           disabled={testStatus.kind === "testing" || !draftTailscaleIp.trim()}
           class="rounded-xl border border-white/12 bg-white/6 hover:bg-white/12 px-3 py-2 text-xs font-medium text-[#f4f4f5] transition-colors cursor-pointer disabled:opacity-40 shrink-0"
         >
@@ -256,8 +419,8 @@
     </button>
     <button
       type="button"
-      onclick={() => runTest()}
-      disabled={testStatus.kind === "testing" || !activeDraftIp}
+      onclick={() => runPresetTest()}
+      disabled={testStatus.kind === "testing" || (draftPreset === "auto" ? !hasAnyDraftEndpoint : !activeDraftIp)}
       class="rounded-xl border border-white/12 bg-white/6 hover:bg-white/12 px-3.5 py-2 text-xs font-medium text-[#f4f4f5] transition-colors cursor-pointer disabled:opacity-40"
     >
       Probar conexión

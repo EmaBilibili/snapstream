@@ -1,14 +1,20 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
-use crate::config::{MAX_CONCURRENT_DOWNLOADS, SERVER_PORT, SERVER_TOKEN_FILENAME};
-use crate::models::{DownloadProgress, RemoteDownloadStatus};
+use crate::config::{
+    MAX_CONCURRENT_DOWNLOADS, SERVER_CONFIG_FILENAME, SERVER_PORT, SERVER_TOKEN_FILENAME,
+};
+use crate::error::{AppError, AppResult};
+use crate::models::{
+    DownloadProgress, RemoteDownloadStatus, ServerConfig, ServerConfigPatch, ServerConfigView,
+};
+use crate::platform::shell::{default_download_dir, expand_tilde, has_uri_scheme};
 
 const MAX_TRACKED_REMOTE_DOWNLOADS: usize = 200;
 
@@ -56,6 +62,8 @@ pub struct AppState {
     pub active_downloads: Arc<Mutex<HashMap<String, ActiveDownloadHandle>>>,
     pub remote_downloads: Arc<Mutex<VecDeque<RemoteDownloadStatus>>>,
     pub server_token: Arc<Mutex<String>>,
+    pub server_config: Arc<Mutex<ServerConfig>>,
+    pub navidrome_scan_seq: Arc<AtomicU64>,
     pub server_running: Arc<AtomicBool>,
     pub server_port: u16,
     pub shutdown_token: CancellationToken,
@@ -101,6 +109,7 @@ impl AppState {
         let http_client = build_http_client();
 
         let token = load_or_create_token(app_data_dir.as_deref());
+        let server_config = load_server_config(app_data_dir.as_deref());
 
         Self {
             http_client,
@@ -108,6 +117,8 @@ impl AppState {
             active_downloads: Arc::new(Mutex::new(HashMap::new())),
             remote_downloads: Arc::new(Mutex::new(VecDeque::new())),
             server_token: Arc::new(Mutex::new(token)),
+            server_config: Arc::new(Mutex::new(server_config)),
+            navidrome_scan_seq: Arc::new(AtomicU64::new(0)),
             server_running: Arc::new(AtomicBool::new(false)),
             server_port: SERVER_PORT,
             shutdown_token: CancellationToken::new(),
@@ -226,6 +237,227 @@ impl AppState {
             .map(|g| g.iter().cloned().collect())
             .unwrap_or_default()
     }
+
+    /// Returns existing status when a download ID is already active, finished, or skipped.
+    /// Allows retries for `"error"` and `"cancelled"` entries.
+    pub fn find_existing_download_status(&self, id: &str) -> Option<String> {
+        let trimmed = id.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        self.remote_downloads.lock().ok().and_then(|guard| {
+            guard.iter().find_map(|item| {
+                if item.id == trimmed
+                    && matches!(
+                        item.status.as_str(),
+                        "queued" | "downloading" | "processing" | "finished" | "skipped"
+                    )
+                {
+                    Some(item.status.clone())
+                } else {
+                    None
+                }
+            })
+        })
+    }
+
+    pub fn effective_remote_download_dir(&self) -> PathBuf {
+        let configured = self
+            .server_config
+            .lock()
+            .ok()
+            .and_then(|c| c.remote_download_dir.clone());
+        let env_dir = env_non_empty("SNAPSTREAM_REMOTE_DIR");
+        let navidrome_music = dirs::home_dir().map(|h| h.join("navidrome").join("music"));
+        resolve_effective_remote_dir(
+            configured.as_deref(),
+            env_dir.as_deref(),
+            navidrome_music.as_deref(),
+            default_download_dir(),
+        )
+    }
+
+    pub fn effective_navidrome_credentials(&self) -> Option<(String, String, String)> {
+        let cfg = self.server_config.lock().ok()?.clone();
+        let url = env_non_empty("SNAPSTREAM_NAVIDROME_URL")
+            .or(cfg.navidrome_url)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())?;
+        let user = env_non_empty("SNAPSTREAM_NAVIDROME_USER")
+            .or(cfg.navidrome_user)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())?;
+        let password = env_non_empty("SNAPSTREAM_NAVIDROME_PASSWORD")
+            .or(cfg.navidrome_password)
+            .filter(|s| !s.is_empty())?;
+        Some((url, user, password))
+    }
+
+    pub fn is_navidrome_configured(&self) -> bool {
+        self.effective_navidrome_credentials().is_some()
+    }
+
+    pub fn is_sponsorblock_enabled(&self) -> bool {
+        self.server_config
+            .lock()
+            .map(|c| c.sponsorblock_enabled)
+            .unwrap_or(false)
+    }
+
+    pub fn server_config_view(&self) -> ServerConfigView {
+        let cfg = self
+            .server_config
+            .lock()
+            .map(|c| c.clone())
+            .unwrap_or_default();
+        let remote_download_dir =
+            env_non_empty("SNAPSTREAM_REMOTE_DIR").or(cfg.remote_download_dir);
+        let navidrome_url = env_non_empty("SNAPSTREAM_NAVIDROME_URL").or(cfg.navidrome_url);
+        let navidrome_user = env_non_empty("SNAPSTREAM_NAVIDROME_USER").or(cfg.navidrome_user);
+        let has_navidrome_password = env_non_empty("SNAPSTREAM_NAVIDROME_PASSWORD")
+            .or(cfg.navidrome_password)
+            .is_some_and(|p| !p.is_empty());
+        let navidrome_configured = navidrome_url
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+            && navidrome_user
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+            && has_navidrome_password;
+
+        ServerConfigView {
+            remote_download_dir,
+            effective_remote_dir: self
+                .effective_remote_download_dir()
+                .to_string_lossy()
+                .to_string(),
+            navidrome_url,
+            navidrome_user,
+            has_navidrome_password,
+            navidrome_configured,
+            sponsorblock_enabled: cfg.sponsorblock_enabled,
+        }
+    }
+
+    pub fn update_server_config(&self, patch: ServerConfigPatch) -> AppResult<ServerConfigView> {
+        let mut next = self
+            .server_config
+            .lock()
+            .map(|c| c.clone())
+            .unwrap_or_default();
+
+        if let Some(dir) = patch.remote_download_dir {
+            let trimmed = dir.trim();
+            if trimmed.is_empty() {
+                next.remote_download_dir = None;
+            } else {
+                if has_uri_scheme(trimmed) {
+                    return Err(AppError::SecurityViolation(
+                        "No se permiten esquemas URI como carpeta remota".to_string(),
+                    ));
+                }
+                next.remote_download_dir = Some(trimmed.to_string());
+            }
+        }
+
+        if let Some(url) = patch.navidrome_url {
+            let trimmed = url.trim().trim_end_matches('/');
+            if trimmed.is_empty() {
+                next.navidrome_url = None;
+            } else {
+                let validated = crate::services::navidrome::validate_navidrome_url(trimmed)?;
+                next.navidrome_url = Some(validated.as_str().trim_end_matches('/').to_string());
+            }
+        }
+
+        if let Some(user) = patch.navidrome_user {
+            let trimmed = user.trim();
+            next.navidrome_user = if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            };
+        }
+
+        // Preserve existing password on None, clear on Some(""), update otherwise.
+        if let Some(password) = patch.navidrome_password {
+            next.navidrome_password = if password.is_empty() {
+                None
+            } else {
+                Some(password)
+            };
+        }
+
+        if let Some(enabled) = patch.sponsorblock_enabled {
+            next.sponsorblock_enabled = enabled;
+        }
+
+        if let Some(dir) = self.app_data_dir.as_deref() {
+            persist_server_config(dir, &next)
+                .map_err(|e| AppError::Io(format!("Error guardando server_config.json: {e}")))?;
+        }
+
+        if let Ok(mut guard) = self.server_config.lock() {
+            *guard = next;
+        }
+
+        Ok(self.server_config_view())
+    }
+}
+
+fn env_non_empty(key: &str) -> Option<String> {
+    std::env::var(key)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+fn resolve_effective_remote_dir(
+    configured: Option<&str>,
+    env_override: Option<&str>,
+    navidrome_music_dir: Option<&Path>,
+    fallback: PathBuf,
+) -> PathBuf {
+    if let Some(dir) = env_override
+        .or(configured)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return expand_tilde(dir);
+    }
+    if let Some(nav_dir) = navidrome_music_dir {
+        if nav_dir.is_dir() {
+            return nav_dir.to_path_buf();
+        }
+    }
+    fallback
+}
+
+fn load_server_config(app_data_dir: Option<&Path>) -> ServerConfig {
+    let Some(dir) = app_data_dir else {
+        return ServerConfig::default();
+    };
+    let path = dir.join(SERVER_CONFIG_FILENAME);
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return ServerConfig::default();
+    };
+    serde_json::from_str::<ServerConfig>(&raw).unwrap_or_default()
+}
+
+fn persist_server_config(app_data_dir: &Path, config: &ServerConfig) -> std::io::Result<()> {
+    std::fs::create_dir_all(app_data_dir)?;
+    let path = app_data_dir.join(SERVER_CONFIG_FILENAME);
+    let tmp_path = app_data_dir.join(format!("{SERVER_CONFIG_FILENAME}.tmp"));
+    let json = serde_json::to_vec_pretty(config)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    std::fs::write(&tmp_path, json)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    std::fs::rename(&tmp_path, &path)?;
+    Ok(())
 }
 
 fn load_or_create_token(app_data_dir: Option<&Path>) -> String {
@@ -274,10 +506,167 @@ pub fn constant_time_eq(a: &str, b: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::build_webpki_http_client;
+    use super::*;
 
     #[test]
     fn android_webpki_http_client_builds_without_platform_verifier_panic() {
         let _client = build_webpki_http_client();
+    }
+
+    #[test]
+    fn server_config_persists_with_0600_and_preserves_or_clears_password() {
+        let tmp =
+            std::env::temp_dir().join(format!("snapstream_cfg_test_{}", uuid::Uuid::new_v4()));
+        let state = AppState::new(Some(tmp.clone()), None);
+
+        // Save initial config with password
+        let view1 = state
+            .update_server_config(ServerConfigPatch {
+                remote_download_dir: Some(tmp.join("music").to_string_lossy().to_string()),
+                navidrome_url: Some("http://127.0.0.1:4533/".to_string()),
+                navidrome_user: Some("admin".to_string()),
+                navidrome_password: Some("supersecret".to_string()),
+                sponsorblock_enabled: Some(true),
+            })
+            .unwrap();
+
+        assert!(view1.has_navidrome_password);
+        assert!(view1.navidrome_configured);
+        assert!(view1.sponsorblock_enabled);
+        assert_eq!(
+            view1.navidrome_url.as_deref(),
+            Some("http://127.0.0.1:4533")
+        );
+
+        // Serialized view must NEVER contain the password value or key
+        let serialized = serde_json::to_string(&view1).unwrap();
+        assert!(!serialized.contains("supersecret"));
+        let json_val: serde_json::Value = serde_json::from_str(&serialized).unwrap();
+        assert!(json_val.get("navidrome_password").is_none());
+
+        // Verify file permissions on Unix
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(tmp.join(SERVER_CONFIG_FILENAME))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // Patch with password = None preserves existing password
+        let view2 = state
+            .update_server_config(ServerConfigPatch {
+                navidrome_user: Some("dj".to_string()),
+                navidrome_password: None,
+                sponsorblock_enabled: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(view2.has_navidrome_password);
+        assert!(view2.navidrome_configured);
+        assert!(!view2.sponsorblock_enabled);
+        assert_eq!(view2.navidrome_user.as_deref(), Some("dj"));
+
+        // Reloading from disk keeps preserved password
+        let reloaded = AppState::new(Some(tmp.clone()), None);
+        assert_eq!(
+            reloaded.effective_navidrome_credentials().unwrap().2,
+            "supersecret"
+        );
+
+        // Patch with password = Some("") clears password
+        let view3 = state
+            .update_server_config(ServerConfigPatch {
+                navidrome_password: Some(String::new()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(!view3.has_navidrome_password);
+        assert!(!view3.navidrome_configured);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn resolve_effective_remote_dir_follows_precedence() {
+        let tmp =
+            std::env::temp_dir().join(format!("snapstream_dir_test_{}", uuid::Uuid::new_v4()));
+        let nav_dir = tmp.join("nav_music");
+        std::fs::create_dir_all(&nav_dir).unwrap();
+        let fallback = PathBuf::from("/fallback/downloads");
+
+        // Env override wins over configured and navidrome
+        assert_eq!(
+            resolve_effective_remote_dir(
+                Some("/configured/path"),
+                Some("/env/override"),
+                Some(&nav_dir),
+                fallback.clone()
+            ),
+            PathBuf::from("/env/override")
+        );
+        // Configured wins over navidrome
+        assert_eq!(
+            resolve_effective_remote_dir(
+                Some("/configured/path"),
+                None,
+                Some(&nav_dir),
+                fallback.clone()
+            ),
+            PathBuf::from("/configured/path")
+        );
+        // Existing navidrome/music wins over fallback
+        assert_eq!(
+            resolve_effective_remote_dir(None, None, Some(&nav_dir), fallback.clone()),
+            nav_dir
+        );
+        // Missing navidrome/music falls back
+        let missing = tmp.join("does_not_exist");
+        assert_eq!(
+            resolve_effective_remote_dir(None, None, Some(&missing), fallback.clone()),
+            fallback
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn find_existing_download_status_skips_active_and_finished_but_allows_retry() {
+        let state = AppState::new(None, None);
+        let make = |id: &str, status: &str| RemoteDownloadStatus {
+            id: id.to_string(),
+            title: "Song".to_string(),
+            url: "https://example.com".to_string(),
+            mode: "audio".to_string(),
+            quality: "opus".to_string(),
+            thumbnail: None,
+            percent: 0.0,
+            speed: String::new(),
+            eta: String::new(),
+            status: status.to_string(),
+            output_path: None,
+            error_message: None,
+            skipped_reason: None,
+        };
+
+        for status in ["queued", "downloading", "processing", "finished", "skipped"] {
+            let id = format!("id_{status}");
+            state.record_remote_download(make(&id, status));
+            assert_eq!(
+                state.find_existing_download_status(&id).as_deref(),
+                Some(status)
+            );
+        }
+
+        for status in ["error", "cancelled"] {
+            let id = format!("id_{status}");
+            state.record_remote_download(make(&id, status));
+            assert!(state.find_existing_download_status(&id).is_none());
+        }
+
+        assert!(state.find_existing_download_status("unknown").is_none());
     }
 }

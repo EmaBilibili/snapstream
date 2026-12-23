@@ -1,15 +1,21 @@
 import {
   checkEnvironment,
   getDefaultDownloadDir,
+  getServerConfig,
   getServerInfo,
   pingRemoteServer,
   regenerateServerToken,
+  saveServerConfig as saveServerConfigIpc,
+  triggerNavidromeScan,
   updateYtdlp as updateYtdlpIpc
 } from "$lib/ipc/client";
 import type {
+  ActiveRouteKind,
   DownloadTarget,
   EnvironmentInfo,
   NetworkPreset,
+  SaveServerConfigArgs,
+  ServerConfigView,
   ServerInfo
 } from "$lib/types";
 import { extractErrorMessage } from "$lib/utils/format";
@@ -20,19 +26,38 @@ const KEYS = {
   dir: "snapstream_dir",
   target: "snapstream_download_target",
   localIp: "snapstream_local_ip",
+  publicUrl: "snapstream_public_url",
   tailscaleIp: "snapstream_tailscale_ip",
   preset: "snapstream_network_preset",
   remoteIp: "snapstream_remote_ip",
   remoteToken: "snapstream_remote_token"
 } as const;
 
+const ROUTE_CACHE_TTL_MS = 30_000;
+
+interface RouteCandidate {
+  kind: ActiveRouteKind;
+  host: string;
+  timeoutMs: number;
+}
+
+function normalizeHost(raw: string): string {
+  return raw.trim().replace(/\/+$/, "");
+}
+
+function isNetworkPreset(value: string | null): value is NetworkPreset {
+  return value === "auto" || value === "local" || value === "public" || value === "tailscale";
+}
+
 class SettingsStore {
   downloadDir = $state("");
   downloadTarget = $state<DownloadTarget>("local");
   remoteLocalIp = $state("");
+  remotePublicUrl = $state("");
   remoteTailscaleIp = $state("");
-  remoteNetworkPreset = $state<NetworkPreset>("local");
+  remoteNetworkPreset = $state<NetworkPreset>("auto");
   remotePcIp = $state("");
+  activeRouteKind = $state<ActiveRouteKind | null>(null);
   remoteToken = $state("");
   remoteConnected = $state<boolean | null>(null);
   remoteAuthRequired = $state<boolean>(false);
@@ -45,14 +70,87 @@ class SettingsStore {
   serverInfo = $state<ServerInfo | null>(null);
   isRegeneratingToken = $state(false);
 
+  serverConfig = $state<ServerConfigView | null>(null);
+  isSavingServerConfig = $state(false);
+  isScanningNavidrome = $state(false);
+
   private remoteTestSeq = 0;
+  private routeCacheHost = "";
+  private routeCacheKind: ActiveRouteKind | null = null;
+  private routeCacheExpiresAt = 0;
+  private resolveInFlight: Promise<string> | null = null;
 
   get hasRemoteConfig(): boolean {
-    return this.remotePcIp.trim().length > 0;
+    return Boolean(
+      this.remoteLocalIp.trim() ||
+        this.remotePublicUrl.trim() ||
+        this.remoteTailscaleIp.trim() ||
+        this.remotePcIp.trim()
+    );
   }
 
   get activePresetLabel(): string {
-    return this.remoteNetworkPreset === "tailscale" ? "Tailscale" : "LAN";
+    if (this.remoteNetworkPreset === "auto") {
+      if (this.activeRouteKind === "lan") return "Auto · LAN";
+      if (this.activeRouteKind === "public") return "Auto · HTTPS";
+      if (this.activeRouteKind === "tailscale") return "Auto · Tailscale";
+      return "Automático";
+    }
+    if (this.remoteNetworkPreset === "public") return "HTTPS";
+    if (this.remoteNetworkPreset === "tailscale") return "Tailscale";
+    return "LAN";
+  }
+
+  get activeRouteBadgeLabel(): string | null {
+    if (this.activeRouteKind === "lan") return "LAN";
+    if (this.activeRouteKind === "public") return "HTTPS";
+    if (this.activeRouteKind === "tailscale") return "Tailscale";
+    if (this.remoteNetworkPreset === "local") return "LAN";
+    if (this.remoteNetworkPreset === "public") return "HTTPS";
+    if (this.remoteNetworkPreset === "tailscale") return "Tailscale";
+    return null;
+  }
+
+  get preferredDisplayHost(): string {
+    return (
+      normalizeHost(this.remotePcIp) ||
+      normalizeHost(this.remoteLocalIp) ||
+      normalizeHost(this.remotePublicUrl) ||
+      normalizeHost(this.remoteTailscaleIp)
+    );
+  }
+
+  private getDirectHostForPreset(preset: Exclude<NetworkPreset, "auto">): string {
+    if (preset === "public") return normalizeHost(this.remotePublicUrl);
+    if (preset === "tailscale") return normalizeHost(this.remoteTailscaleIp);
+    return normalizeHost(this.remoteLocalIp);
+  }
+
+  private getAutoCandidates(): RouteCandidate[] {
+    const candidates: RouteCandidate[] = [];
+    const lan = normalizeHost(this.remoteLocalIp);
+    const pub = normalizeHost(this.remotePublicUrl);
+    const ts = normalizeHost(this.remoteTailscaleIp);
+
+    if (lan) candidates.push({ kind: "lan", host: lan, timeoutMs: 800 });
+    if (pub) candidates.push({ kind: "public", host: pub, timeoutMs: 3500 });
+    if (ts) candidates.push({ kind: "tailscale", host: ts, timeoutMs: 4000 });
+
+    if (candidates.length === 0) {
+      const legacy = normalizeHost(this.remotePcIp);
+      if (legacy) {
+        const kind: ActiveRouteKind = legacy.toLowerCase().startsWith("https://")
+          ? "public"
+          : "lan";
+        candidates.push({
+          kind,
+          host: legacy,
+          timeoutMs: kind === "public" ? 3500 : 1500
+        });
+      }
+    }
+
+    return candidates;
   }
 
   loadFromStorage(): void {
@@ -67,21 +165,29 @@ class SettingsStore {
     }
 
     this.remoteLocalIp = readStorage(KEYS.localIp) ?? "";
+    this.remotePublicUrl = readStorage(KEYS.publicUrl) ?? "";
     this.remoteTailscaleIp = readStorage(KEYS.tailscaleIp) ?? "";
 
     const savedPreset = readStorage(KEYS.preset);
-    if (savedPreset === "local" || savedPreset === "tailscale") {
+    if (isNetworkPreset(savedPreset)) {
       this.remoteNetworkPreset = savedPreset;
+    } else {
+      this.remoteNetworkPreset = "auto";
     }
 
-    const savedIp = readStorage(KEYS.remoteIp) ?? "";
-    if (savedIp) {
-      this.remotePcIp = savedIp;
-    } else {
+    const savedIp = normalizeHost(readStorage(KEYS.remoteIp) ?? "");
+    if (this.remoteNetworkPreset === "auto") {
       this.remotePcIp =
-        this.remoteNetworkPreset === "tailscale"
-          ? this.remoteTailscaleIp
-          : this.remoteLocalIp;
+        savedIp ||
+        normalizeHost(this.remoteLocalIp) ||
+        normalizeHost(this.remotePublicUrl) ||
+        normalizeHost(this.remoteTailscaleIp);
+      this.activeRouteKind = null;
+    } else {
+      const direct = this.getDirectHostForPreset(this.remoteNetworkPreset);
+      this.remotePcIp = direct || savedIp;
+      this.activeRouteKind =
+        this.remoteNetworkPreset === "local" ? "lan" : this.remoteNetworkPreset;
     }
 
     this.remoteToken = readStorage(KEYS.remoteToken) ?? "";
@@ -102,11 +208,97 @@ class SettingsStore {
       }
     }
 
-    await Promise.allSettled([this.refreshEnvironment(), this.refreshServerInfo()]);
+    await Promise.allSettled([
+      this.refreshEnvironment(),
+      this.refreshServerInfo(),
+      this.refreshServerConfig()
+    ]);
 
-    if (this.remotePcIp.trim()) {
-      void this.testRemoteConnection(this.remotePcIp, this.remoteToken, true);
+    if (this.hasRemoteConfig) {
+      if (this.remoteNetworkPreset === "auto") {
+        void this.resolveActiveRemoteHost(true);
+      } else if (this.remotePcIp.trim()) {
+        void this.testRemoteConnection(this.remotePcIp, this.remoteToken, true);
+      }
     }
+  }
+
+  invalidateRemoteRoute(): void {
+    this.routeCacheHost = "";
+    this.routeCacheKind = null;
+    this.routeCacheExpiresAt = 0;
+  }
+
+  async resolveActiveRemoteHost(forceProbe = false): Promise<string> {
+    if (this.remoteNetworkPreset !== "auto") {
+      const direct = this.getDirectHostForPreset(this.remoteNetworkPreset);
+      this.remotePcIp = direct;
+      this.activeRouteKind =
+        this.remoteNetworkPreset === "local" ? "lan" : this.remoteNetworkPreset;
+      return direct;
+    }
+
+    if (!forceProbe && this.routeCacheHost && Date.now() < this.routeCacheExpiresAt) {
+      this.remotePcIp = this.routeCacheHost;
+      this.activeRouteKind = this.routeCacheKind;
+      return this.routeCacheHost;
+    }
+
+    if (this.resolveInFlight) {
+      return this.resolveInFlight;
+    }
+
+    const candidates = this.getAutoCandidates();
+    if (candidates.length === 0) {
+      this.invalidateRemoteRoute();
+      this.activeRouteKind = null;
+      return "";
+    }
+
+    const token = this.remoteToken.trim() || undefined;
+    const reqId = ++this.remoteTestSeq;
+    this.isTestingRemote = true;
+
+    const probePromise = (async (): Promise<string> => {
+      try {
+        for (const candidate of candidates) {
+          try {
+            const res = await pingRemoteServer(candidate.host, token, candidate.timeoutMs);
+            if (reqId === this.remoteTestSeq) {
+              this.remotePcIp = candidate.host;
+              this.activeRouteKind = candidate.kind;
+              this.remoteConnected = true;
+              this.remoteAuthRequired = res.auth_required;
+              this.remoteAuthenticated = res.authenticated;
+              this.remoteVersion = res.version;
+              writeStorage(KEYS.remoteIp, candidate.host);
+            }
+            this.routeCacheHost = candidate.host;
+            this.routeCacheKind = candidate.kind;
+            this.routeCacheExpiresAt = Date.now() + ROUTE_CACHE_TTL_MS;
+            return candidate.host;
+          } catch {
+            // Candidate failed or timed out — try next route in priority order
+          }
+        }
+
+        this.invalidateRemoteRoute();
+        if (reqId === this.remoteTestSeq) {
+          this.remoteConnected = false;
+          this.remoteVersion = null;
+          this.activeRouteKind = null;
+        }
+        return "";
+      } finally {
+        if (reqId === this.remoteTestSeq) {
+          this.isTestingRemote = false;
+        }
+        this.resolveInFlight = null;
+      }
+    })();
+
+    this.resolveInFlight = probePromise;
+    return probePromise;
   }
 
   async refreshEnvironment(): Promise<void> {
@@ -125,12 +317,63 @@ class SettingsStore {
     }
   }
 
+  async refreshServerConfig(): Promise<void> {
+    try {
+      this.serverConfig = await getServerConfig();
+    } catch {
+      // Ignore in non-Tauri browser preview
+    }
+  }
+
+  async saveServerConfig(args: SaveServerConfigArgs): Promise<boolean> {
+    if (this.isSavingServerConfig) return false;
+    this.isSavingServerConfig = true;
+    try {
+      const updated = await saveServerConfigIpc(args);
+      this.serverConfig = updated;
+      if (this.serverInfo) {
+        this.serverInfo = {
+          ...this.serverInfo,
+          default_remote_dir: updated.effective_remote_dir
+        };
+      }
+      toast.success("Configuración del servidor guardada");
+      return true;
+    } catch (err: unknown) {
+      toast.error(`Error guardando configuración: ${extractErrorMessage(err)}`);
+      return false;
+    } finally {
+      this.isSavingServerConfig = false;
+    }
+  }
+
+  async runNavidromeScan(): Promise<boolean> {
+    if (this.isScanningNavidrome) return false;
+    this.isScanningNavidrome = true;
+    try {
+      const result = await triggerNavidromeScan();
+      if (result.ok) {
+        toast.success(result.message || "Escaneo de Navidrome iniciado");
+        return true;
+      }
+      toast.warning(result.message || "Navidrome no pudo iniciar el escaneo");
+      return false;
+    } catch (err: unknown) {
+      toast.error(`Error escaneando Navidrome: ${extractErrorMessage(err)}`);
+      return false;
+    } finally {
+      this.isScanningNavidrome = false;
+    }
+  }
+
   async runYtdlpUpdate(): Promise<void> {
     if (this.isUpdatingYtdlp) return;
     this.isUpdatingYtdlp = true;
     try {
       const result = await updateYtdlpIpc();
-      toast.success(result.message || (result.updated ? "yt-dlp actualizado" : "yt-dlp ya está al día"));
+      toast.success(
+        result.message || (result.updated ? "yt-dlp actualizado" : "yt-dlp ya está al día")
+      );
       await this.refreshEnvironment();
     } catch (err: unknown) {
       toast.error(`Error actualizando yt-dlp: ${extractErrorMessage(err)}`);
@@ -165,14 +408,27 @@ class SettingsStore {
   setTarget(target: DownloadTarget): boolean {
     this.downloadTarget = target;
     writeStorage(KEYS.target, target);
-    return target === "remote" && !this.remotePcIp.trim();
+    return target === "remote" && !this.hasRemoteConfig;
   }
 
   selectPreset(preset: NetworkPreset): void {
     this.remoteNetworkPreset = preset;
-    const ip = preset === "tailscale" ? this.remoteTailscaleIp.trim() : this.remoteLocalIp.trim();
-    this.remotePcIp = ip;
+    this.invalidateRemoteRoute();
     writeStorage(KEYS.preset, preset);
+
+    if (preset === "auto") {
+      this.activeRouteKind = null;
+      if (this.hasRemoteConfig) {
+        void this.resolveActiveRemoteHost(true);
+      } else {
+        this.remoteConnected = null;
+      }
+      return;
+    }
+
+    const ip = this.getDirectHostForPreset(preset);
+    this.remotePcIp = ip;
+    this.activeRouteKind = preset === "local" ? "lan" : preset;
     writeStorage(KEYS.remoteIp, ip);
     if (ip) {
       void this.testRemoteConnection(ip, this.remoteToken);
@@ -183,34 +439,68 @@ class SettingsStore {
 
   saveRemoteConfig(config: {
     localIp: string;
+    publicUrl?: string;
     tailscaleIp: string;
     preset: NetworkPreset;
     token: string;
   }): void {
-    const localIp = config.localIp.trim().replace(/\/+$/, "");
-    const tailscaleIp = config.tailscaleIp.trim().replace(/\/+$/, "");
+    const localIp = normalizeHost(config.localIp);
+    const publicUrl = normalizeHost(config.publicUrl ?? "");
+    const tailscaleIp = normalizeHost(config.tailscaleIp);
     const token = config.token.trim();
-    const activeIp = config.preset === "tailscale" ? tailscaleIp : localIp;
 
     this.remoteLocalIp = localIp;
+    this.remotePublicUrl = publicUrl;
     this.remoteTailscaleIp = tailscaleIp;
     this.remoteNetworkPreset = config.preset;
-    this.remotePcIp = activeIp;
     this.remoteToken = token;
+    this.invalidateRemoteRoute();
+
+    const activeIp =
+      config.preset === "auto"
+        ? localIp || publicUrl || tailscaleIp
+        : config.preset === "public"
+          ? publicUrl
+          : config.preset === "tailscale"
+            ? tailscaleIp
+            : localIp;
+
+    this.remotePcIp = activeIp;
+    this.activeRouteKind =
+      config.preset === "auto"
+        ? null
+        : config.preset === "local"
+          ? "lan"
+          : config.preset;
 
     writeStorage(KEYS.localIp, localIp);
+    writeStorage(KEYS.publicUrl, publicUrl);
     writeStorage(KEYS.tailscaleIp, tailscaleIp);
     writeStorage(KEYS.preset, config.preset);
     writeStorage(KEYS.remoteIp, activeIp);
     writeStorage(KEYS.remoteToken, token);
 
-    if (activeIp) {
+    const hasAnyEndpoint = Boolean(localIp || publicUrl || tailscaleIp);
+    if (hasAnyEndpoint) {
       this.downloadTarget = "remote";
       writeStorage(KEYS.target, "remote");
-      toast.success(
-        `Guardado: ${config.preset === "tailscale" ? "Tailscale" : "LAN"} (${activeIp})`
-      );
-      void this.testRemoteConnection(activeIp, token);
+      if (config.preset === "auto") {
+        toast.success("Guardado en modo Automático (LAN → HTTPS → Tailscale)");
+        void this.resolveActiveRemoteHost(true);
+      } else {
+        const label =
+          config.preset === "public"
+            ? "HTTPS"
+            : config.preset === "tailscale"
+              ? "Tailscale"
+              : "LAN";
+        toast.success(activeIp ? `Guardado: ${label} (${activeIp})` : `Perfil ${label} guardado`);
+        if (activeIp) {
+          void this.testRemoteConnection(activeIp, token);
+        } else {
+          this.remoteConnected = null;
+        }
+      }
     } else {
       this.remoteConnected = null;
       toast.info("Configuración remota guardada");
@@ -220,9 +510,16 @@ class SettingsStore {
   async testRemoteConnection(
     ipToTest?: string,
     tokenToTest?: string,
-    silent = false
-  ): Promise<{ ok: boolean; authRequired: boolean; authenticated: boolean; version?: string; error?: string }> {
-    const rawIp = (ipToTest ?? this.remotePcIp).trim().replace(/\/+$/, "");
+    silent = false,
+    timeoutMs?: number
+  ): Promise<{
+    ok: boolean;
+    authRequired: boolean;
+    authenticated: boolean;
+    version?: string;
+    error?: string;
+  }> {
+    const rawIp = normalizeHost(ipToTest ?? this.remotePcIp);
     if (!rawIp) {
       if (!silent) toast.warning("Ingresa una dirección IP o dominio primero");
       return { ok: false, authRequired: false, authenticated: false, error: "IP vacía" };
@@ -231,7 +528,7 @@ class SettingsStore {
     const reqId = ++this.remoteTestSeq;
     this.isTestingRemote = true;
     try {
-      const res = await pingRemoteServer(rawIp, token);
+      const res = await pingRemoteServer(rawIp, token, timeoutMs);
       if (reqId !== this.remoteTestSeq) {
         return {
           ok: true,

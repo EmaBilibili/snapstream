@@ -1,4 +1,6 @@
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use tauri::{AppHandle, Emitter};
@@ -72,7 +74,13 @@ pub fn spawn_download_task(
     let task_id = trimmed_id.clone();
 
     tauri::async_runtime::spawn(async move {
+        let finished_audio = Arc::new(AtomicBool::new(false));
+        let finished_audio_flag = finished_audio.clone();
+        let emit_mode = normalized_mode.clone();
         let emit_progress = |progress: DownloadProgress| {
+            if emit_mode == "audio" && progress.status == "finished" {
+                finished_audio_flag.store(true, Ordering::SeqCst);
+            }
             state.update_download_status(&progress);
             let _ = app.emit("download-progress", progress);
         };
@@ -134,6 +142,10 @@ pub fn spawn_download_task(
 
         drop(permit);
         state.unregister_download(&task_id);
+
+        if finished_audio.load(Ordering::SeqCst) {
+            crate::services::navidrome::schedule_debounced_scan(state.clone());
+        }
     });
 
     Ok(trimmed_id)

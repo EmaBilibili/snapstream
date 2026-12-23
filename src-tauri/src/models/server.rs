@@ -46,6 +46,51 @@ pub struct UpdateYtdlpResult {
     pub message: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ServerConfig {
+    #[serde(default)]
+    pub remote_download_dir: Option<String>,
+    #[serde(default)]
+    pub navidrome_url: Option<String>,
+    #[serde(default)]
+    pub navidrome_user: Option<String>,
+    #[serde(default)]
+    pub navidrome_password: Option<String>,
+    #[serde(default)]
+    pub sponsorblock_enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServerConfigView {
+    pub remote_download_dir: Option<String>,
+    pub effective_remote_dir: String,
+    pub navidrome_url: Option<String>,
+    pub navidrome_user: Option<String>,
+    pub has_navidrome_password: bool,
+    pub navidrome_configured: bool,
+    pub sponsorblock_enabled: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ServerConfigPatch {
+    #[serde(default)]
+    pub remote_download_dir: Option<String>,
+    #[serde(default)]
+    pub navidrome_url: Option<String>,
+    #[serde(default)]
+    pub navidrome_user: Option<String>,
+    #[serde(default)]
+    pub navidrome_password: Option<String>,
+    #[serde(default)]
+    pub sponsorblock_enabled: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NavidromeScanResult {
+    pub ok: bool,
+    pub message: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReleaseInfo {
     pub tag_name: String,

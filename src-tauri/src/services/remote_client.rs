@@ -10,6 +10,24 @@ use crate::models::{
     RemoteTrackExistStatus, SearchResult, TrackItemQuery,
 };
 
+const AUTO_HTTPS_SUFFIXES: &[&str] = &[
+    ".trycloudflare.com",
+    ".ts.net",
+    ".net",
+    ".com",
+    ".org",
+    ".app",
+    ".com.ar",
+    ".ar",
+    ".dev",
+    ".xyz",
+    ".io",
+    ".me",
+    ".co",
+    ".tv",
+    ".gg",
+];
+
 /// Resolves a user-supplied PC address (IP, hostname, host:port, or full URL) into a valid `Url`.
 pub fn resolve_remote_url(raw: &str, endpoint: &str) -> AppResult<Url> {
     let trimmed = raw.trim().trim_end_matches('/');
@@ -20,16 +38,11 @@ pub fn resolve_remote_url(raw: &str, endpoint: &str) -> AppResult<Url> {
     }
 
     let endpoint_clean = endpoint.trim_start_matches('/');
+    let lower = trimmed.to_ascii_lowercase();
 
-    let base_str = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+    let base_str = if lower.starts_with("http://") || lower.starts_with("https://") {
         trimmed.to_string()
-    } else if trimmed.ends_with(".trycloudflare.com")
-        || trimmed.ends_with(".ts.net")
-        || trimmed.ends_with(".net")
-        || trimmed.ends_with(".com")
-        || trimmed.ends_with(".org")
-        || trimmed.ends_with(".app")
-    {
+    } else if AUTO_HTTPS_SUFFIXES.iter().any(|s| lower.ends_with(s)) {
         format!("https://{trimmed}")
     } else {
         format!("http://{trimmed}")
@@ -91,17 +104,18 @@ pub async fn ping_remote(
     client: &reqwest::Client,
     pc_ip: &str,
     token: Option<&str>,
+    timeout_ms: Option<u64>,
 ) -> AppResult<PingResponse> {
     let target = resolve_remote_url(pc_ip, "api/ping")?;
-    let resp = with_auth(
-        client
-            .get(target.clone())
-            .timeout(Duration::from_secs(REMOTE_PING_TIMEOUT_SECS)),
-        token,
-    )
-    .send()
-    .await
-    .map_err(|e| AppError::Network(format!("No se pudo conectar a la PC ({target}): {e}")))?;
+    let effective_timeout = Duration::from_millis(
+        timeout_ms
+            .unwrap_or(REMOTE_PING_TIMEOUT_SECS * 1000)
+            .clamp(300, 15_000),
+    );
+    let resp = with_auth(client.get(target.clone()).timeout(effective_timeout), token)
+        .send()
+        .await
+        .map_err(|e| AppError::Network(format!("No se pudo conectar a la PC ({target}): {e}")))?;
 
     if !resp.status().is_success() {
         return Err(handle_error_response(resp).await);
@@ -276,4 +290,40 @@ pub async fn check_remote_tracks_exist(
     resp.json::<Vec<RemoteTrackExistStatus>>()
         .await
         .map_err(|e| AppError::Network(format!("Error procesando verificación de la PC: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_remote_url_supports_expanded_https_suffixes_and_explicit_http() {
+        for host in [
+            "snap.ejemplo.com.ar",
+            "music.mi-dominio.ar",
+            "api.snap.dev",
+            "node.home.xyz",
+            "box.snap.io",
+            "my.trycloudflare.com",
+            "pc.tail.ts.net",
+            "app.snap.me",
+            "s.snap.co",
+            "s.snap.tv",
+            "s.snap.gg",
+        ] {
+            let url = resolve_remote_url(host, "api/ping").unwrap();
+            assert_eq!(url.scheme(), "https", "expected https for {host}");
+            assert_eq!(url.path(), "/api/ping");
+        }
+
+        let explicit_http =
+            resolve_remote_url("http://snap.ejemplo.com.ar:8080", "api/ping").unwrap();
+        assert_eq!(
+            explicit_http.as_str(),
+            "http://snap.ejemplo.com.ar:8080/api/ping"
+        );
+
+        let ipv4 = resolve_remote_url("192.168.1.50", "api/ping").unwrap();
+        assert_eq!(ipv4.as_str(), "http://192.168.1.50:48792/api/ping");
+    }
 }

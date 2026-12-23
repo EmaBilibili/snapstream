@@ -12,10 +12,13 @@ pub const YTDLP_DOWNLOAD_TIMEOUT_SECS: u64 = 60 * 60; // 1 hour
 pub const OG_FETCH_TIMEOUT_SECS: u64 = 10;
 pub const REMOTE_PING_TIMEOUT_SECS: u64 = 5;
 pub const REMOTE_REQUEST_TIMEOUT_SECS: u64 = 20;
+pub const NAVIDROME_SCAN_TIMEOUT_SECS: u64 = 10;
+pub const NAVIDROME_SCAN_DEBOUNCE_SECS: u64 = 2;
 pub const GITHUB_API_TIMEOUT_SECS: u64 = 10;
 pub const YTDLP_UPDATE_TIMEOUT_SECS: u64 = 120;
 pub const GITHUB_REPO: &str = "EmaBilibili/snapstream";
 pub const SERVER_TOKEN_FILENAME: &str = "server_token";
+pub const SERVER_CONFIG_FILENAME: &str = "server_config.json";
 
 pub const ALLOWED_CORS_ORIGINS: &[&str] = &[
     "tauri://localhost",

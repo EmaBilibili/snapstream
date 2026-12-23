@@ -2,7 +2,32 @@ import type { DownloadMode, DownloadStatus } from "./download";
 
 export type NetworkInterfaceKind = "lan" | "tailscale" | "other";
 
-export type NetworkPreset = "local" | "tailscale";
+export type NetworkPreset = "auto" | "local" | "public" | "tailscale";
+
+export type ActiveRouteKind = "lan" | "public" | "tailscale";
+
+export interface ServerConfigView {
+  remote_download_dir: string | null;
+  effective_remote_dir: string;
+  navidrome_url: string | null;
+  navidrome_user: string | null;
+  has_navidrome_password: boolean;
+  navidrome_configured: boolean;
+  sponsorblock_enabled: boolean;
+}
+
+export interface SaveServerConfigArgs {
+  remoteDownloadDir?: string | null;
+  navidromeUrl?: string | null;
+  navidromeUser?: string | null;
+  navidromePassword?: string | null;
+  sponsorblockEnabled?: boolean;
+}
+
+export interface NavidromeScanResult {
+  ok: boolean;
+  message: string;
+}
 
 export interface NetworkInterfaceInfo {
   name: string;

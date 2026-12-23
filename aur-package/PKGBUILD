@@ -1,7 +1,7 @@
 # Maintainer: SnapStream Maintainers <https://github.com/EmaBilibili/snapstream/issues>
 pkgname=snapstream-bin
 _pkgname=snapstream
-pkgver=0.2.4
+pkgver=0.3.0
 pkgrel=1
 pkgdesc="Descargador multimedia y gestor de música multiplataforma (YouTube, Instagram, Facebook, TikTok)"
 arch=('x86_64')

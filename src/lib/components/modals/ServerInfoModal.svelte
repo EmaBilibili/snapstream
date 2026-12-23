@@ -1,5 +1,18 @@
 <script lang="ts">
-  import { Check, Copy, Eye, EyeOff, Loader2, RefreshCw, Server, ShieldCheck } from "lucide-svelte";
+  import { open as openDialog } from "@tauri-apps/plugin-dialog";
+  import {
+    Check,
+    Copy,
+    Disc3,
+    Eye,
+    EyeOff,
+    FolderOpen,
+    Loader2,
+    RefreshCw,
+    Save,
+    Server,
+    ShieldCheck
+  } from "lucide-svelte";
   import { settings } from "$lib/state/settings.svelte";
   import { toast } from "$lib/state/toast.svelte";
   import { copyToClipboard } from "$lib/utils/clipboard";
@@ -15,6 +28,42 @@
   let copiedKey = $state<string | null>(null);
   let showToken = $state(false);
   let confirmRotate = $state(false);
+
+  // Isolated draft state for server & Navidrome config
+  let draftRemoteDir = $state("");
+  let draftNavidromeUrl = $state("");
+  let draftNavidromeUser = $state("");
+  let draftNavidromePassword = $state("");
+  let draftSponsorblock = $state(false);
+  let showNavPassword = $state(false);
+  let seededForOpen = false;
+
+  function syncDraftFromConfig() {
+    const cfg = settings.serverConfig;
+    draftRemoteDir = cfg?.remote_download_dir ?? settings.serverInfo?.default_remote_dir ?? "";
+    draftNavidromeUrl = cfg?.navidrome_url ?? "";
+    draftNavidromeUser = cfg?.navidrome_user ?? "";
+    draftNavidromePassword = "";
+    draftSponsorblock = Boolean(cfg?.sponsorblock_enabled);
+  }
+
+  $effect(() => {
+    if (open) {
+      if (!seededForOpen) {
+        seededForOpen = true;
+        showNavPassword = false;
+        confirmRotate = false;
+        syncDraftFromConfig();
+        void settings.refreshServerConfig().then(() => {
+          if (open) {
+            syncDraftFromConfig();
+          }
+        });
+      }
+    } else {
+      seededForOpen = false;
+    }
+  });
 
   async function copyValue(key: string, value: string, label: string) {
     const ok = await copyToClipboard(value);
@@ -34,7 +83,37 @@
     confirmRotate = false;
   }
 
+  async function pickRemoteFolder() {
+    try {
+      const selected = await openDialog({
+        directory: true,
+        multiple: false,
+        title: "Seleccionar carpeta de descargas remota"
+      });
+      if (typeof selected === "string" && selected.trim()) {
+        draftRemoteDir = selected.trim();
+      }
+    } catch {
+      toast.warning("No se pudo abrir el selector de carpetas");
+    }
+  }
+
+  async function handleSaveServerConfig() {
+    const ok = await settings.saveServerConfig({
+      remoteDownloadDir: draftRemoteDir.trim(),
+      navidromeUrl: draftNavidromeUrl.trim(),
+      navidromeUser: draftNavidromeUser.trim(),
+      navidromePassword: draftNavidromePassword.length > 0 ? draftNavidromePassword : null,
+      sponsorblockEnabled: draftSponsorblock
+    });
+    if (ok) {
+      syncDraftFromConfig();
+    }
+  }
+
   let interfaces = $derived(settings.serverInfo?.ips ?? []);
+  let hasSavedNavPassword = $derived(Boolean(settings.serverConfig?.has_navidrome_password));
+  let navidromeConfigured = $derived(Boolean(settings.serverConfig?.navidrome_configured));
 </script>
 
 <Modal
@@ -208,18 +287,167 @@
         </div>
       </div>
 
-      <!-- Default remote destination -->
-      {#if settings.serverInfo.default_remote_dir}
-        <div class="flex items-center justify-between gap-3 rounded-xl border border-white/8 bg-[#0d1018] px-3.5 py-2.5 text-xs">
-          <span class="text-[#a1a1aa] shrink-0">Carpeta destino</span>
-          <span class="font-tech text-[#f4f4f5] truncate select-text" title={settings.serverInfo.default_remote_dir}>
-            {settings.serverInfo.default_remote_dir}
+      <!-- Destino remoto y Navidrome (Auto-Sync) -->
+      <div class="space-y-3 rounded-xl border border-white/10 bg-[#0d1018]/90 p-3.5">
+        <div class="flex items-center justify-between gap-2">
+          <span class="inline-flex items-center gap-1.5 text-xs font-semibold text-[#f4f4f5]">
+            <Disc3 class="w-4 h-4 text-indigo-300" />
+            <span>Destino remoto y Navidrome (Auto-Sync)</span>
           </span>
+          {#if navidromeConfigured}
+            <span class="rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+              Activo
+            </span>
+          {/if}
         </div>
-      {/if}
+
+        <!-- Remote download folder -->
+        <div class="space-y-1">
+          <label for="server-remote-dir" class="block text-[11px] font-medium text-[#e4e4e7]">
+            Carpeta de descargas remota
+          </label>
+          <div class="flex gap-2">
+            <input
+              id="server-remote-dir"
+              type="text"
+              bind:value={draftRemoteDir}
+              placeholder={settings.serverConfig?.effective_remote_dir || settings.serverInfo.default_remote_dir}
+              class="flex-1 rounded-lg border border-white/10 bg-[#090b11] px-3 py-1.5 font-tech text-xs text-[#f4f4f5] placeholder-[#94a3b8] focus:border-indigo-400/70 focus:outline-none min-w-0"
+            />
+            <button
+              type="button"
+              onclick={pickRemoteFolder}
+              class="inline-flex items-center gap-1 rounded-lg border border-white/12 bg-white/6 hover:bg-white/12 px-2.5 py-1.5 text-[11px] font-medium text-[#f4f4f5] transition-colors cursor-pointer shrink-0"
+              title="Elegir carpeta"
+            >
+              <FolderOpen class="w-3.5 h-3.5" />
+              <span>Elegir</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Navidrome URL -->
+        <div class="space-y-1">
+          <label for="navidrome-url" class="block text-[11px] font-medium text-[#e4e4e7]">
+            URL de Navidrome
+          </label>
+          <input
+            id="navidrome-url"
+            type="url"
+            bind:value={draftNavidromeUrl}
+            placeholder="http://127.0.0.1:4533"
+            class="w-full rounded-lg border border-white/10 bg-[#090b11] px-3 py-1.5 font-tech text-xs text-[#f4f4f5] placeholder-[#94a3b8] focus:border-indigo-400/70 focus:outline-none"
+          />
+        </div>
+
+        <!-- User + Password -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div class="space-y-1">
+            <label for="navidrome-user" class="block text-[11px] font-medium text-[#e4e4e7]">
+              Usuario admin
+            </label>
+            <input
+              id="navidrome-user"
+              type="text"
+              bind:value={draftNavidromeUser}
+              placeholder="admin"
+              class="w-full rounded-lg border border-white/10 bg-[#090b11] px-3 py-1.5 font-tech text-xs text-[#f4f4f5] placeholder-[#94a3b8] focus:border-indigo-400/70 focus:outline-none"
+            />
+          </div>
+          <div class="space-y-1">
+            <label for="navidrome-password" class="block text-[11px] font-medium text-[#e4e4e7]">
+              Contraseña
+            </label>
+            <div class="relative flex items-center">
+              <input
+                id="navidrome-password"
+                type={showNavPassword ? "text" : "password"}
+                bind:value={draftNavidromePassword}
+                placeholder={hasSavedNavPassword ? "Guardada (dejar vacío para conservar)" : "Contraseña de admin"}
+                class="w-full rounded-lg border border-white/10 bg-[#090b11] pl-3 pr-9 py-1.5 font-tech text-xs text-[#f4f4f5] placeholder-[#94a3b8] focus:border-indigo-400/70 focus:outline-none"
+              />
+              <button
+                type="button"
+                onclick={() => (showNavPassword = !showNavPassword)}
+                aria-label={showNavPassword ? "Ocultar contraseña" : "Mostrar contraseña"}
+                class="absolute right-1.5 rounded p-1 text-[#a1a1aa] hover:bg-white/10 hover:text-white cursor-pointer"
+              >
+                {#if showNavPassword}
+                  <EyeOff class="w-3.5 h-3.5" />
+                {:else}
+                  <Eye class="w-3.5 h-3.5" />
+                {/if}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- SponsorBlock toggle -->
+        <div class="flex items-center justify-between gap-3 rounded-lg border border-white/8 bg-[#090b11] px-3 py-2">
+          <div class="min-w-0">
+            <div class="text-[11px] font-medium text-[#e4e4e7]">SponsorBlock</div>
+            <div class="text-[10px] text-[#94a3b8]">
+              Omite intros y patrocinios al descargar música/video en servidor.
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={draftSponsorblock}
+            aria-label="Activar SponsorBlock"
+            onclick={() => (draftSponsorblock = !draftSponsorblock)}
+            class={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
+              draftSponsorblock
+                ? "border-indigo-400/60 bg-indigo-500/80"
+                : "border-white/15 bg-white/10"
+            }`}
+          >
+            <span
+              class={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
+                draftSponsorblock ? "translate-x-4" : "translate-x-0.5"
+              }`}
+            ></span>
+          </button>
+        </div>
+
+        <!-- Action buttons -->
+        <div class="flex flex-wrap items-center justify-end gap-2 pt-0.5">
+          {#if navidromeConfigured}
+            <button
+              type="button"
+              onclick={() => settings.runNavidromeScan()}
+              disabled={settings.isScanningNavidrome}
+              class="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-500/12 hover:bg-emerald-500/20 px-3 py-1.5 text-[11px] font-medium text-emerald-200 transition-colors cursor-pointer disabled:opacity-50"
+            >
+              {#if settings.isScanningNavidrome}
+                <Loader2 class="w-3.5 h-3.5 animate-spin" />
+                <span>Escaneando…</span>
+              {:else}
+                <RefreshCw class="w-3.5 h-3.5" />
+                <span>Escanear Navidrome ahora</span>
+              {/if}
+            </button>
+          {/if}
+
+          <button
+            type="button"
+            onclick={handleSaveServerConfig}
+            disabled={settings.isSavingServerConfig}
+            class="inline-flex items-center gap-1.5 rounded-lg border border-indigo-400/40 bg-indigo-500/20 hover:bg-indigo-500/30 px-3 py-1.5 text-[11px] font-semibold text-indigo-100 transition-colors cursor-pointer disabled:opacity-50"
+          >
+            {#if settings.isSavingServerConfig}
+              <Loader2 class="w-3.5 h-3.5 animate-spin" />
+              <span>Guardando…</span>
+            {:else}
+              <Save class="w-3.5 h-3.5" />
+              <span>Guardar configuración</span>
+            {/if}
+          </button>
+        </div>
+      </div>
 
       <p class="text-xs text-[#a1a1aa] leading-relaxed">
-        En tu móvil u otro equipo, abre SnapStream → <strong class="text-[#f4f4f5]">Destino Remoto</strong>, introduce una de las IPs anteriores y pega el token Bearer para emparejar ambos dispositivos.
+        En tu móvil u otro equipo, abre SnapStream → <strong class="text-[#f4f4f5]">Destino Remoto</strong>, introduce una de las IPs anteriores (o tu dominio HTTPS público) y pega el token Bearer para emparejar ambos dispositivos.
       </p>
     </div>
   {:else}

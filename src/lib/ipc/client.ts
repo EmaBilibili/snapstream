@@ -5,13 +5,16 @@ import type {
   DownloadProgressEvent,
   EnvironmentInfo,
   MediaMetadata,
+  NavidromeScanResult,
   PingResponse,
   PlatformOs,
   ReleaseInfo,
   RemoteDownloadAccepted,
   RemoteDownloadPayload,
   RemoteDownloadStatus,
+  SaveServerConfigArgs,
   SearchResult,
+  ServerConfigView,
   ServerInfo,
   StartDownloadArgs,
   TrackExistStatus,
@@ -117,9 +120,16 @@ export function regenerateServerToken(): Promise<string> {
 }
 
 /** 12. Ping a remote SnapStream PC instance */
-export function pingRemoteServer(pcIp: string, token?: string): Promise<PingResponse> {
+export function pingRemoteServer(
+  pcIp: string,
+  token?: string,
+  timeoutMs?: number
+): Promise<PingResponse> {
   const args: Record<string, unknown> = { pcIp };
   if (token && token.trim()) args.token = token.trim();
+  if (typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0) {
+    args.timeoutMs = Math.round(timeoutMs);
+  }
   return call<PingResponse>("ping_remote_server", args);
 }
 
@@ -193,6 +203,27 @@ export function checkLatestRelease(): Promise<ReleaseInfo> {
   return call<ReleaseInfo>("check_latest_release");
 }
 
+/** 20. Read server destination, Navidrome, and SponsorBlock configuration */
+export function getServerConfig(): Promise<ServerConfigView> {
+  return call<ServerConfigView>("get_server_config");
+}
+
+/** 21. Persist server destination, Navidrome, and SponsorBlock configuration */
+export function saveServerConfig(args: SaveServerConfigArgs): Promise<ServerConfigView> {
+  const payload: Record<string, unknown> = {};
+  if (args.remoteDownloadDir !== undefined) payload.remoteDownloadDir = args.remoteDownloadDir;
+  if (args.navidromeUrl !== undefined) payload.navidromeUrl = args.navidromeUrl;
+  if (args.navidromeUser !== undefined) payload.navidromeUser = args.navidromeUser;
+  if (args.navidromePassword !== undefined) payload.navidromePassword = args.navidromePassword;
+  if (args.sponsorblockEnabled !== undefined) payload.sponsorblockEnabled = args.sponsorblockEnabled;
+  return call<ServerConfigView>("save_server_config", payload);
+}
+
+/** 22. Trigger an immediate Navidrome library rescan */
+export function triggerNavidromeScan(): Promise<NavidromeScanResult> {
+  return call<NavidromeScanResult>("trigger_navidrome_scan");
+}
+
 /** Event subscription: local download progress stream */
 export function listenDownloadProgress(
   handler: (event: DownloadProgressEvent) => void
@@ -207,7 +238,7 @@ export async function getAppVersion(): Promise<string> {
   try {
     return await getVersion();
   } catch {
-    return "0.2.4";
+    return "0.3.0";
   }
 }
 

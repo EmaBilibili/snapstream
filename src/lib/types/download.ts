@@ -4,6 +4,7 @@ export type DownloadStatus =
   | "queued"
   | "downloading"
   | "processing"
+  | "pending_sync"
   | "finished"
   | "skipped"
   | "cancelled"
