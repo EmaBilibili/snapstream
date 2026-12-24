@@ -3816,7 +3816,7 @@ dependencies = [
 
 [[package]]
 name = "snapstream"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "dirs 7.0.0",
  "http",

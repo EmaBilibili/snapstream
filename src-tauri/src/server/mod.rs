@@ -319,6 +319,26 @@ async fn serve_with_listener_config(
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+async fn probe_existing_snapstream_daemon(client: &reqwest::Client, port: u16) -> bool {
+    let url = format!("http://127.0.0.1:{port}/api/ping");
+    let Ok(resp) = client
+        .get(&url)
+        .timeout(Duration::from_millis(1500))
+        .send()
+        .await
+    else {
+        return false;
+    };
+    if resp.status() != reqwest::StatusCode::OK {
+        return false;
+    }
+    match resp.text().await {
+        Ok(body) => body.contains("SnapStream") && body.contains("ok"),
+        Err(_) => false,
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn start_embedded_server(sink: Arc<dyn ProgressSink>, state: AppState) {
     let port = state.server_port;
     tauri::async_runtime::spawn(async move {
@@ -326,6 +346,16 @@ pub fn start_embedded_server(sink: Arc<dyn ProgressSink>, state: AppState) {
         let listener = match TcpListener::bind(addr).await {
             Ok(l) => l,
             Err(e) => {
+                if e.kind() == std::io::ErrorKind::AddrInUse
+                    && probe_existing_snapstream_daemon(&state.http_client, port).await
+                {
+                    eprintln!(
+                        "[SnapStream Remote] Demonio SnapStream detectado en 127.0.0.1:{port}; usando servidor activo."
+                    );
+                    state.set_server_running(true);
+                    sink.refresh_tray(&state);
+                    return;
+                }
                 eprintln!("[SnapStream Remote] No se pudo iniciar servidor en {addr}: {e}");
                 state.set_server_running(false);
                 sink.refresh_tray(&state);
@@ -449,5 +479,52 @@ mod tests {
 
         shutdown_state.shutdown_token.cancel();
         let _ = server_task.await;
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[tokio::test]
+    async fn probe_existing_snapstream_daemon_distinguishes_snapstream_from_other_servers() {
+        use crate::services::events::HeadlessProgressSink;
+
+        // 1. Live SnapStream server -> detected as true
+        let snap_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let snap_port = snap_listener.local_addr().unwrap().port();
+        let state = AppState::new(None, None);
+        let shutdown_state = state.clone();
+        let sink: Arc<dyn ProgressSink> = Arc::new(HeadlessProgressSink);
+        let snap_task = tokio::spawn(async move {
+            serve_with_listener(snap_listener, sink, state).await;
+        });
+
+        let client = reqwest::Client::new();
+        assert!(probe_existing_snapstream_daemon(&client, snap_port).await);
+
+        shutdown_state.shutdown_token.cancel();
+        let _ = snap_task.await;
+
+        // 2. Unrelated HTTP 200 server -> returns false
+        let other_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let other_port = other_listener.local_addr().unwrap().port();
+        let other_task = tokio::spawn(async move {
+            let (stream, _) = other_listener.accept().await.unwrap();
+            let io = TokioIo::new(stream);
+            let service = service_fn(|_req| async {
+                Ok::<_, std::convert::Infallible>(
+                    Response::builder()
+                        .status(200)
+                        .body(Full::new(Bytes::from_static(
+                            b"{\"status\":\"ok\",\"app\":\"Other\"}",
+                        )))
+                        .unwrap(),
+                )
+            });
+            let _ = http1::Builder::new()
+                .timer(TokioTimer::new())
+                .serve_connection(io, service)
+                .await;
+        });
+
+        assert!(!probe_existing_snapstream_daemon(&client, other_port).await);
+        let _ = other_task.await;
     }
 }

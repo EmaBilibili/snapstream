@@ -37,6 +37,7 @@ pub fn run_headless() -> Result<(), String> {
         .enable_all()
         .build()
         .map_err(|e| format!("Error creando runtime Tokio: {e}"))?;
+    tauri::async_runtime::set(rt.handle().clone());
 
     rt.block_on(async {
         let app_data_dir = resolve_headless_data_dir();

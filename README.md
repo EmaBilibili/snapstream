@@ -1,59 +1,120 @@
+<div align="center">
+
 # SnapStream
 
-> Descargador multimedia y gestor de música multiplataforma, ligero y de código abierto para **Linux**, **Windows** y **Android**.
+**Tu música y videos en máxima calidad, sin suscripciones — desde tu PC o celular.**
 
-SnapStream permite inspeccionar enlaces, buscar música, gestionar colas de descarga con progreso en tiempo real y enviar órdenes remotas a tu equipo principal vía **LAN** o **Tailscale** con autenticación por token Bearer.
+[![Versión](https://img.shields.io/badge/versión-v0.6.1-6366f1?style=for-the-badge)](https://github.com/EmaBilibili/snapstream/releases/latest)
+[![Plataformas](https://img.shields.io/badge/Windows_%7C_Linux_%7C_Android-1e293b?style=for-the-badge)](https://github.com/EmaBilibili/snapstream/releases/latest)
+[![Licencia MIT](https://img.shields.io/badge/licencia-MIT-10b981?style=for-the-badge)](LICENSE)
 
----
+<br />
 
-## Características
+<a href="https://github.com/EmaBilibili/snapstream/releases/latest">
+  <img src="https://img.shields.io/badge/⬇_DESCARGAR_SNAPSTREAM_v0.6.1-Windows_·_Linux_·_Android-7c3aed?style=for-the-badge" alt="Descargar SnapStream v0.6.1" height="44" />
+</a>
 
-- **Escritorio multiplataforma y modo daemon `--headless`**: Empaquetado con Tauri v2 para Linux (`.AppImage`, `.deb`, `.rpm` y AUR) y Windows (`.exe` NSIS, `.msi`), con **instancia única**, **inicio automático minimizado en bandeja**, **notificaciones nativas** al completar descargas en segundo plano y modo servidor **`--headless`** sin interfaz gráfica (incluye unidad `systemd --user` lista para servidores/NAS).
-- **Cliente remoto LAN / Tailscale, escáner QR y seguridad en `:48792`**: Servidor HTTP integrado en el equipo principal (puerto `48792`) protegido con `Authorization: Bearer <token>`, **límite de tasa por IP** contra fuerza bruta y tope de conexiones concurrentes. Emparejamiento instantáneo mediante **escáner QR con cámara** (con respaldo por captura/foto), enlace profundo **`snapstream://pair`** y **carpetas remotas separadas** para audio y video/imagen.
-- **Android Share Target y compilación APK (arm64-v8a)**: Integración nativa con el menú **"Compartir -> SnapStream"** desde YouTube, YT Music, Spotify, TikTok, Instagram y navegadores para enviar descargas al PC en 1 toque (con envío automático opcional), además de deep links `snapstream://pair` y pipeline en GitHub Actions para generar y firmar el APK.
-- **Resolución real de Spotify y Apple Music + letras sincronizadas `.lrc`**: Convierte enlaces de canciones, álbumes y playlists de **Spotify** y **Apple Music** a pistas descargables con metadatos limpios, descarga automáticamente **letras sincronizadas `.lrc` vía LRCLIB** junto al audio (compatible con Navidrome), recorta **carátulas cuadradas 1:1** y limpia etiquetas de ruido (`- Topic`).
-- **Sidecar `yt-dlp` verificado e instalación automática de FFmpeg en Windows**: Descarga el binario independiente `yt-dlp_linux` / `yt-dlp.exe` con verificación **SHA-256** (tanto en build como en actualizaciones desde la app) e incluye **instalador de `ffmpeg`/`ffprobe` en 1 clic** para Windows desde la barra lateral.
-- **Gestión avanzada de cola y flujo por lotes**: Soporte para **pegado por lotes multi-URL**, **arrastrar y soltar URLs**, **selección individual de pistas en playlists**, botón **"Reintentar errores"** en bloque, progreso en tiempo real (incluyendo descargas recibidas de clientes remotos), cancelación de árboles de procesos y detección de duplicados en tu biblioteca.
-- **Descubrir y Radar de lanzamientos**: Explora **Tendencias de Argentina** (país configurable), **Éxitos Globales** y **Playlists famosas**, junto a un **Radar automático** de nuevos lanzamientos de los artistas de tu biblioteca (con seguimiento y silenciado manual). Cruza cada pista y álbum contra tu biblioteca local del PC y funciona también de forma remota desde **Android**.
-- **Watchlist de playlists**: Monitoreo periódico opcional de playlists (YouTube, Spotify y Apple Music) en segundo plano para descargar automáticamente solo las pistas nuevas sin duplicados.
-- **Control fino de descargas y biblioteca limpia**: Editor de metadatos pre-descarga (`Artista / Título / Álbum`), organización opcional en subcarpetas `Artista/Álbum` (opt-in para mantener intacta la biblioteca plana), concurrencia configurable (`1–5`), límite de velocidad (`--limit-rate`), normalización **ReplayGain** no destructiva vía `rsgain` (opt-in) e **inspector/limpiador seguro de biblioteca** (artefactos y duplicados con protección absoluta de listas `.m3u8`).
-- **Actualizaciones**: Soporte para `tauri-plugin-updater` con firmas verificadas y fallback directo a los binarios de GitHub Releases.
+<br /><br />
 
----
+<img src="docs/screenshots/desktop-url.png" alt="SnapStream en escritorio — Descargar música en OPUS con carátula 1:1 y editor de metadatos" width="900" />
 
-## Requisitos en tiempo de ejecución
-
-- **Linux**:
-  - `ffmpeg` (necesario para convertir/fusionar audio MP3/M4A/FLAC/OPUS/WAV y video con carátulas e ID3).
-  - `webkit2gtk-4.1` y `gtk3` (si instalas `.deb` o desde AUR).
-  - Opcional: `libayatana-appindicator` para el icono en la bandeja del sistema.
-- **Windows**:
-  - `ffmpeg` y `ffprobe`: pueden instalarse automáticamente en 1 clic desde la app (**Instalar FFmpeg** en la barra lateral) o manualmente en el `PATH` (`winget install Gyan.FFmpeg`).
-  - WebView2 Runtime (el instalador NSIS/MSI descarga el bootstrapper automáticamente si falta).
-- **`yt-dlp`**:
-  - Se empaqueta como sidecar independiente en los releases oficiales y también puede actualizarse en caliente desde la app con verificación SHA-256 (`<app_data_dir>/bin/yt-dlp[.exe]`). Si existe en el `PATH` del sistema, actúa como respaldo.
-- **`rsgain`** *(opcional)*:
-  - Necesario únicamente si activas la normalización **ReplayGain** no destructiva (opt-in); si no está en el `PATH`, las descargas continúan normalmente sin error.
+</div>
 
 ---
 
-## Modo Remoto (LAN / Tailscale) y Servidor Headless
+## ¿Qué podés hacer con SnapStream?
 
-1. Abre **SnapStream** en tu PC principal. El servidor HTTP local arranca automáticamente en `0.0.0.0:48792`.
-2. Abre el modal **Servidor Remoto** en la barra lateral para ver tus direcciones IP detectadas (`LAN`, `Tailscale`, otras), configurar las **carpetas remotas separadas** (audio y video/imagen), activar **letras `.lrc` (LRCLIB)** y **notificaciones al minimizar**, mostrar el **código QR** o copiar el **enlace de emparejamiento `snapstream://pair`** (o el **Token Bearer** por separado).
-   - El token se persiste en `<app_data_dir>/server_token` y puede regenerarse en cualquier momento.
-3. En otro equipo o en el APK de Android, abre **Configurar Remoto** y usa **Escanear QR** (cámara en vivo o foto), pega el **enlace de emparejamiento** `snapstream://pair` (o ábrelo directamente como deep link en Android), pulsa **Probar conexión** y guarda.
-4. Todas las rutas `/api/*` (excepto `GET /api/ping`) requieren `Authorization: Bearer <token>` y aplican limitación de tasa por IP ante intentos fallidos (`429 Too Many Requests`).
+- **Música lista para tu biblioteca**: bajá canciones en **OPUS**, **MP3 320 kbps**, **M4A** o **FLAC** con **carátula cuadrada 1:1**, metadatos editables y **letras sincronizadas (`.lrc`)** descargadas automáticamente para Navidrome y Symfonium.
+- **Mandá canciones desde el celular en 1 toque**: abrí YouTube, YouTube Music, Spotify, TikTok o Instagram en Android, tocá **Compartir → SnapStream** y tu PC descarga el archivo al instante (en tu Wi-Fi o desde la calle con Tailscale).
+- **Descubrí música nueva sin salir de la app**: explorá las **tendencias de tu país** (Argentina por defecto), **Éxitos Globales**, **playlists famosas** y un **Radar automático** que te avisa cuando tus artistas favoritos sacan algo nuevo.
+- **Importá playlists y álbumes completos**: pegá un enlace de **YouTube, Spotify o Apple Music**, elegí qué pistas bajar (detecta las que ya tenés en tu PC) o seguí playlists en automático con **Watchlist**.
+- **Videos e imágenes sin vueltas**: descargá videos hasta en **4K** o pegá **varios enlaces juntos** en un solo lote — también podés arrastrar links directo a la ventana.
+- **Mantenimiento en 1 clic**: actualizá `yt-dlp` desde la barra lateral, instalá **FFmpeg** automáticamente en Windows y mantené tu biblioteca limpia sin tocar archivos importantes (`.m3u8` protegidos).
 
-### Ejecutar en modo `--headless` (Linux / servidor sin GUI)
+---
 
-Puedes iniciar solo el servidor remoto `:48792` sin abrir ventana ni requerir entorno gráfico:
+## Instalación rápida (sin complicaciones)
+
+Entrá a [**GitHub Releases (última versión)**](https://github.com/EmaBilibili/snapstream/releases/latest) y elegí tu dispositivo:
+
+### Windows
+1. Descargá **`SnapStream_0.6.1_x64-setup.exe`** (o el `.msi`) e instalalo como cualquier programa.
+2. Abrí SnapStream. Si en el bloque **Motor** (abajo a la izquierda) falta FFmpeg, tocá el botón **Instalar FFmpeg**: la app lo descarga y configura sola en 1 clic.
+3. Si Windows pregunta por el Firewall, elegí **Redes privadas → Permitir acceso** para conectar tu celular.
+
+### Linux
+1. Descargá **`SnapStream_0.6.1_amd64.AppImage`** (universal), **`.deb`** (Ubuntu/Debian) o **`.rpm`** (Fedora).
+2. Si usás el `.AppImage`, dale permiso de ejecución (clic derecho → *Propiedades → Permitir ejecutar*, o `chmod +x SnapStream_0.6.1_amd64.AppImage`) y abrilo.
+3. Asegurate de tener `ffmpeg` instalado (en Arch Linux / CachyOS también tenés el paquete listo en [`aur-package/`](aur-package/)).
+
+### Android
+1. Desde tu celular, descargá **`SnapStream-v0.6.1-android-arm64.apk`**.
+2. Tocá el archivo para instalarlo y activá **Instalar apps desconocidas** cuando Android te lo pida.
+3. Emparejalo con tu PC escaneando el QR (toma 30 segundos).
+
+---
+
+## Conectá tu celular con tu PC en 30 segundos
+
+1. En tu PC, hacé clic en **Servidor LAN** (abajo a la izquierda) y tocá **Mostrar QR**.
+2. En tu celular, abrí **SnapStream**, tocá el botón de **PC** arriba a la derecha → **Escanear QR** y tocá **Guardar**.
+3. **¡Listo!** Ya podés compartir enlaces desde YouTube, YouTube Music o Spotify directo a tu PC, ver el progreso en vivo y explorar tu Radar desde el celular.
+
+<table>
+  <tr>
+    <td width="68%" align="center" valign="top">
+      <img src="docs/screenshots/desktop-server-qr.png" alt="Modal de Servidor LAN y Tailscale con código QR de emparejamiento" />
+      <br />
+      <sub><strong>1. En tu PC:</strong> abrí <em>Servidor LAN</em> y tocá <em>Mostrar QR</em>.</sub>
+    </td>
+    <td width="32%" align="center" valign="top">
+      <img src="docs/screenshots/mobile-android.png" alt="SnapStream en Android conectado a la PC por red local" />
+      <br />
+      <sub><strong>2. En tu Android:</strong> escaneá el QR y mandá canciones a tu PC en 1 toque.</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Galería visual
+
+### Descubrir: Tendencias de tu país, Éxitos Globales y Radar
+Mirá qué está sonando en Argentina (o el país que elijas) junto a los éxitos globales, con indicador **En PC** para saber al instante qué canciones ya tenés descargadas.
+
+<div align="center">
+  <img src="docs/screenshots/desktop-discover.png" alt="Pestaña Descubrir mostrando Top Argentina y Éxitos Globales" width="880" />
+</div>
+
+### Cola de descargas en tiempo real (locales y desde el celular)
+Seguí varias descargas simultáneas, letras `.lrc` y pedidos que llegan desde tu celular identificados con la etiqueta **Remota**.
+
+<div align="center">
+  <img src="docs/screenshots/desktop-queue.png" alt="Cola de descargas con tareas activas, completadas y etiqueta Remota" width="880" />
+</div>
+
+---
+
+> [!TIP]
+> ### ¿Querés armar tu propio Spotify gratis?
+> Seguí nuestra [**Guía paso a paso: Armá tu propio Spotify gratis (SnapStream + Navidrome + Symfonium)**](docs/GUIA_ENTORNO_COMPLETO.md) para conectar SnapStream con **Navidrome**, escuchar toda tu música en **Symfonium** con caché offline y usar todo fuera de casa gratis con **Tailscale** (instrucciones completas para Windows, Linux y Android).
+
+---
+
+<details>
+<summary><strong>⚙️ Usuarios avanzados y desarrolladores (modo <code>--headless</code>, AUR, compilar desde código y arquitectura)</strong></summary>
+
+<br />
+
+### Modo servidor silencioso `--headless` en Linux (~38 MB RAM)
+
+Podés correr únicamente el servidor HTTP remoto (`:48792`) y el monitor de Watchlist sin abrir ventana gráfica:
 
 ```bash
 snapstream --headless
 ```
 
-Se incluye una unidad de usuario en [`packaging/systemd/snapstream-headless.service`](packaging/systemd/snapstream-headless.service):
+Unidad `systemd --user` incluida en [`packaging/systemd/snapstream-headless.service`](packaging/systemd/snapstream-headless.service):
 
 ```bash
 mkdir -p ~/.config/systemd/user
@@ -62,60 +123,30 @@ systemctl --user daemon-reload
 systemctl --user enable --now snapstream-headless.service
 ```
 
-> Para una descripción técnica completa de la arquitectura, módulos, contrato IPC y API HTTP, consulta [docs/architecture.md](docs/architecture.md).
+> Desde **v0.6.1**, podés abrir la app gráfica de escritorio mientras `snapstream --headless` corre en segundo plano: detecta automáticamente el demonio activo en `127.0.0.1:48792`, muestra el estado en verde + QR y no detiene el servicio al cerrar la ventana.
 
----
-
-## Instalación en Arch Linux (AUR)
-
-Los archivos del paquete `snapstream-bin` se encuentran en [`aur-package/`](aur-package/):
+### Instalación en Arch Linux (AUR)
 
 ```bash
 cd aur-package
 makepkg -si
 ```
 
-> Antes de publicar una nueva versión en AUR, actualiza `pkgver` y el `sha256sum` del `.AppImage` usando el archivo `SHA256SUMS` del release en GitHub.
+### Compilar desde código fuente
 
----
-
-## Desarrollo Local
-
-### Requisitos previos
-
-- [Rust](https://rustup.rs/) (stable)
-- [Node.js](https://nodejs.org/) (20+)
-- `ffmpeg` instalado en tu `PATH`
-- Dependencias nativas de Tauri en Linux:
-  ```bash
-  # Arch Linux / CachyOS
-  sudo pacman -S webkit2gtk-4.1 base-devel curl wget openssl gtk3 libayatana-appindicator ffmpeg
-
-  # Ubuntu / Debian
-  sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file libssl-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev ffmpeg
-  ```
-
-### Puesta en marcha
+**Requisitos:** Rust (stable), Node.js 20+, `ffmpeg` en el `PATH` y dependencias de Tauri v2 en Linux (`webkit2gtk-4.1`, `gtk3`, `libayatana-appindicator`).
 
 ```bash
 git clone https://github.com/EmaBilibili/snapstream.git
 cd snapstream
 
 npm install
-npm run sidecars      # Descarga y verifica yt-dlp standalone en src-tauri/binaries/
-npm run tauri dev
+npm run sidecars      # Descarga y verifica yt-dlp standalone (SHA-256)
+npm run tauri dev     # Modo desarrollo
+npm run tauri build   # Compilación de producción (src-tauri/target/release/bundle/)
 ```
 
-Puedes descargar un target específico para empaquetado con:
-
-```bash
-node scripts/fetch-sidecars.mjs --target x86_64-unknown-linux-gnu
-node scripts/fetch-sidecars.mjs --target x86_64-pc-windows-msvc
-# o ambos:
-node scripts/fetch-sidecars.mjs --all
-```
-
-### Verificación y tests
+**Verificación y tests:**
 
 ```bash
 npm run check
@@ -126,28 +157,15 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
----
+### Documentación técnica
 
-## Compilación para Producción
+- Arquitectura, contratos IPC y API HTTP autenticada: [`docs/architecture.md`](docs/architecture.md)
+- Guía del ecosistema completo (SnapStream + Navidrome + Symfonium + Tailscale): [`docs/GUIA_ENTORNO_COMPLETO.md`](docs/GUIA_ENTORNO_COMPLETO.md)
 
-```bash
-npm run sidecars
-npm run tauri build
-```
-
-Los instaladores y paquetes se generan en `src-tauri/target/release/bundle/`.
-
-### Compilación Android (GitHub Actions)
-
-El workflow `.github/workflows/android.yml` inicializa el proyecto Android de Tauri, aplica automáticamente el parche de Share Target / deep links (`scripts/patch-android-share.mjs`) y compila el APK para `arm64-v8a`. Para releases firmados en tags `v*`, configura estos secretos en el repositorio:
-
-- `ANDROID_KEYSTORE_BASE64`: Keystore JKS/PKCS12 codificado en Base64.
-- `ANDROID_KEYSTORE_PASSWORD`: Contraseña del keystore.
-- `ANDROID_KEY_ALIAS`: Alias de la clave de firma.
-- `ANDROID_KEY_PASSWORD`: Contraseña de la clave.
+</details>
 
 ---
 
-## Licencia
-
-Distribuido bajo la licencia [MIT](LICENSE).
+<div align="center">
+  Distribuido bajo licencia <a href="LICENSE">MIT</a> · Hecho con Tauri v2, Svelte 5 y Rust.
+</div>
