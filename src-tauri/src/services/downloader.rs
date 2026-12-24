@@ -1,24 +1,25 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
-
-use tauri::{AppHandle, Emitter};
 
 use crate::config::MAX_IMAGE_BYTES;
 use crate::error::{AppError, AppResult};
 use crate::models::{DownloadProgress, RemoteDownloadStatus};
 use crate::platform::shell::resolve_output_dir;
+use crate::services::events::ProgressSink;
+use crate::services::lyrics;
+use crate::services::music_resolver;
 use crate::services::security::{
     normalize_social_url, resolve_and_validate_public_url, sanitize_filename_segment,
-    validate_media_url, validate_public_http_url,
+    validate_download_target, validate_public_http_url,
 };
-use crate::services::ytdlp::run_ytdlp_download;
+use crate::services::ytdlp::{run_ytdlp_download, search_music};
 use crate::state::{ActiveDownloadHandle, AppState};
 
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_download_task(
-    app: AppHandle,
+    sink: Arc<dyn ProgressSink>,
     state: AppState,
     id: String,
     url: String,
@@ -37,7 +38,7 @@ pub fn spawn_download_task(
     }
 
     let normalized_url = normalize_social_url(&url);
-    let validated_url = validate_media_url(&normalized_url)?.to_string();
+    let validated_url = validate_download_target(&normalized_url)?;
     let resolved_dir = resolve_output_dir(&output_dir)?;
 
     let normalized_mode = match mode.trim().to_ascii_lowercase().as_str() {
@@ -49,13 +50,15 @@ pub fn spawn_download_task(
         }
     };
 
+    let initial_title = title
+        .clone()
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| validated_url.clone());
+
     if track_in_remote {
         let initial_entry = RemoteDownloadStatus {
             id: trimmed_id.clone(),
-            title: title
-                .clone()
-                .filter(|t| !t.trim().is_empty())
-                .unwrap_or_else(|| validated_url.clone()),
+            title: initial_title.clone(),
             url: validated_url.clone(),
             mode: normalized_mode.clone(),
             quality: quality.clone(),
@@ -69,23 +72,45 @@ pub fn spawn_download_task(
             skipped_reason: None,
         };
         state.record_remote_download(initial_entry.clone());
-        let _ = app.emit("remote-download-queued", &initial_entry);
+        sink.emit_remote_queued(&initial_entry);
     }
 
     let handle = state.register_download(&trimmed_id);
-    crate::platform::tray::refresh_tray_status(&app, &state);
+    sink.refresh_tray(&state);
     let task_id = trimmed_id.clone();
 
-    tauri::async_runtime::spawn(async move {
+    tokio::spawn(async move {
+        let finished_flag = Arc::new(AtomicBool::new(false));
         let finished_audio = Arc::new(AtomicBool::new(false));
-        let finished_audio_flag = finished_audio.clone();
+        let finished_audio_path: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let final_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+
+        let finished_flag_cb = finished_flag.clone();
+        let finished_audio_cb = finished_audio.clone();
+        let finished_audio_path_cb = finished_audio_path.clone();
+        let final_error_cb = final_error.clone();
         let emit_mode = normalized_mode.clone();
-        let emit_progress = |progress: DownloadProgress| {
-            if emit_mode == "audio" && progress.status == "finished" {
-                finished_audio_flag.store(true, Ordering::SeqCst);
+        let emit_sink = sink.clone();
+        let emit_state = state.clone();
+
+        let mut emit_progress = move |progress: DownloadProgress| {
+            if progress.status == "finished" {
+                finished_flag_cb.store(true, Ordering::SeqCst);
+                if emit_mode == "audio" {
+                    finished_audio_cb.store(true, Ordering::SeqCst);
+                    if let Some(ref p) = progress.output_path {
+                        if let Ok(mut guard) = finished_audio_path_cb.lock() {
+                            *guard = Some(p.clone());
+                        }
+                    }
+                }
+            } else if progress.status == "error" {
+                if let Ok(mut guard) = final_error_cb.lock() {
+                    *guard = progress.error_message.clone();
+                }
             }
-            state.update_download_status(&progress);
-            let _ = app.emit("download-progress", progress);
+            emit_state.update_download_status(&progress);
+            emit_sink.emit_progress(&progress);
         };
 
         emit_progress(DownloadProgress::queued(task_id.clone()));
@@ -94,7 +119,7 @@ pub fn spawn_download_task(
             _ = handle.token.cancelled() => {
                 emit_progress(DownloadProgress::cancelled(task_id.clone()));
                 state.unregister_download(&task_id);
-                crate::platform::tray::refresh_tray_status(&app, &state);
+                sink.refresh_tray(&state);
                 return;
             }
             p = state.download_semaphore.clone().acquire_owned() => {
@@ -106,7 +131,7 @@ pub fn spawn_download_task(
                             "Cola de descargas cerrada".to_string(),
                         ));
                         state.unregister_download(&task_id);
-                        crate::platform::tray::refresh_tray_status(&app, &state);
+                        sink.refresh_tray(&state);
                         return;
                     }
                 }
@@ -117,41 +142,129 @@ pub fn spawn_download_task(
             emit_progress(DownloadProgress::cancelled(task_id.clone()));
             drop(permit);
             state.unregister_download(&task_id);
-            crate::platform::tray::refresh_tray_status(&app, &state);
+            sink.refresh_tray(&state);
             return;
         }
+
+        let mut effective_url = validated_url.clone();
+        let mut resolved_artist: Option<String> = None;
+        let mut resolved_title: Option<String> = title.filter(|t| !t.trim().is_empty());
+        let mut resolved_duration: Option<f64> = None;
+
+        // Resolve direct Spotify / Apple Music single-track URLs on the fly
+        if normalized_mode != "image" {
+            match music_resolver::resolve_single_track_for_download(
+                &state.http_client,
+                &effective_url,
+            )
+            .await
+            {
+                Ok(Some(track)) => {
+                    effective_url = track.search_url;
+                    resolved_artist = track.artist;
+                    resolved_title = Some(track.title);
+                    resolved_duration = track.duration_secs;
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    emit_progress(DownloadProgress::error(task_id.clone(), e.to_string()));
+                    drop(permit);
+                    state.unregister_download(&task_id);
+                    sink.refresh_tray(&state);
+                    sink.notify_download_finished(
+                        &state,
+                        &initial_title,
+                        false,
+                        Some(&e.to_string()),
+                    );
+                    return;
+                }
+            }
+        }
+
+        // Convert `ytmsearch1:<query>` into the top YouTube Music match (fallback `ytsearch1:`)
+        if normalized_mode != "image" {
+            if let Some(search_query) = effective_url.strip_prefix("ytmsearch1:") {
+                let clean_q = search_query.trim().to_string();
+                if resolved_artist.is_none() {
+                    if let Some((a, t)) = lyrics::split_artist_title(&clean_q) {
+                        resolved_artist = Some(a);
+                        if resolved_title.is_none() {
+                            resolved_title = Some(t);
+                        }
+                    }
+                }
+
+                effective_url = match search_music(&state, &clean_q).await {
+                    Ok(results) if !results.is_empty() => results[0].url.clone(),
+                    _ => format!("ytsearch1:{clean_q}"),
+                };
+            }
+        }
+
+        let display_title = match (&resolved_artist, &resolved_title) {
+            (Some(a), Some(t))
+                if !a.is_empty() && !t.to_lowercase().contains(&a.to_lowercase()) =>
+            {
+                format!("{a} - {t}")
+            }
+            (_, Some(t)) => t.clone(),
+            _ => initial_title.clone(),
+        };
 
         if normalized_mode == "image" {
             download_image(
                 &state,
                 task_id.clone(),
-                validated_url,
+                effective_url,
                 thumbnail_url,
                 resolved_dir,
                 handle.clone(),
-                emit_progress,
+                &mut emit_progress,
             )
             .await;
         } else {
             run_ytdlp_download(
                 &state,
                 task_id.clone(),
-                validated_url,
+                effective_url,
                 resolved_dir,
                 normalized_mode,
                 quality,
                 handle.clone(),
-                emit_progress,
+                &mut emit_progress,
             )
             .await;
         }
 
         drop(permit);
         state.unregister_download(&task_id);
-        crate::platform::tray::refresh_tray_status(&app, &state);
+        sink.refresh_tray(&state);
 
         if finished_audio.load(Ordering::SeqCst) {
+            if state.server_config().fetch_lyrics {
+                let audio_path = finished_audio_path.lock().ok().and_then(|g| g.clone());
+                if let Some(path_str) = audio_path {
+                    let path = Path::new(&path_str);
+                    if path.is_file() {
+                        let _ = lyrics::fetch_and_save_lrc(
+                            &state.http_client,
+                            path,
+                            resolved_artist.as_deref(),
+                            resolved_title.as_deref(),
+                            resolved_duration,
+                        )
+                        .await;
+                    }
+                }
+            }
             crate::services::navidrome::schedule_debounced_scan(state.clone());
+        }
+
+        if finished_flag.load(Ordering::SeqCst) {
+            sink.notify_download_finished(&state, &display_title, true, None);
+        } else if let Some(err_msg) = final_error.lock().ok().and_then(|g| g.clone()) {
+            sink.notify_download_finished(&state, &display_title, false, Some(&err_msg));
         }
     });
 

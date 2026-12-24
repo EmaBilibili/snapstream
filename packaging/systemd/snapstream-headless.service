@@ -1,0 +1,14 @@
+[Unit]
+Description=SnapStream Headless Remote Server
+Documentation=https://github.com/EmaBilibili/snapstream
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/snapstream --headless
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

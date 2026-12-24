@@ -1,8 +1,11 @@
+use std::sync::Arc;
+
 use tauri::{AppHandle, State};
 
 use crate::error::AppResult;
 use crate::models::RemoteDownloadStatus;
 use crate::services::downloader;
+use crate::services::events::{ProgressSink, TauriProgressSink};
 use crate::state::AppState;
 
 #[allow(clippy::too_many_arguments)]
@@ -18,8 +21,9 @@ pub async fn start_download(
     quality: String,
     thumbnail_url: Option<String>,
 ) -> AppResult<String> {
+    let sink: Arc<dyn ProgressSink> = Arc::new(TauriProgressSink::new(app));
     downloader::spawn_download_task(
-        app,
+        sink,
         state.inner().clone(),
         id,
         url,

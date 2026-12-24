@@ -136,7 +136,7 @@ pub async fn trigger_scan(state: &AppState) -> AppResult<NavidromeScanResult> {
 /// Schedules a 2-second debounced Navidrome scan so playlist batches trigger a single scan.
 pub fn schedule_debounced_scan(state: AppState) {
     let seq = state.navidrome_scan_seq.fetch_add(1, Ordering::SeqCst) + 1;
-    tauri::async_runtime::spawn(async move {
+    tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(NAVIDROME_SCAN_DEBOUNCE_SECS)).await;
         if state.navidrome_scan_seq.load(Ordering::SeqCst) != seq {
             return;

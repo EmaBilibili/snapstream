@@ -1,5 +1,13 @@
 <script lang="ts">
-  import { CheckCheck, CloudOff, ListChecks, Loader2, RefreshCw, Trash2 } from "lucide-svelte";
+  import {
+    CheckCheck,
+    CloudOff,
+    ListChecks,
+    Loader2,
+    RefreshCw,
+    RotateCcw,
+    Trash2
+  } from "lucide-svelte";
   import { downloads } from "$lib/state/downloads.svelte";
   import type { QueueFilter } from "$lib/types";
   import DownloadItemCard from "./DownloadItemCard.svelte";
@@ -83,6 +91,23 @@
             {:else}
               <RefreshCw class="w-3.5 h-3.5" />
               <span>Sincronizar cola ({downloads.pendingSyncCount})</span>
+            {/if}
+          </button>
+        {/if}
+
+        {#if downloads.failedCount > 0}
+          <button
+            type="button"
+            onclick={() => downloads.retryAllFailed()}
+            disabled={downloads.isRetryingFailed}
+            class="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 px-3 py-2 text-xs font-semibold text-rose-100 transition-colors cursor-pointer disabled:opacity-50"
+          >
+            {#if downloads.isRetryingFailed}
+              <Loader2 class="w-3.5 h-3.5 animate-spin" />
+              <span>Reintentando…</span>
+            {:else}
+              <RotateCcw class="w-3.5 h-3.5" />
+              <span>Reintentar errores ({downloads.failedCount})</span>
             {/if}
           </button>
         {/if}

@@ -380,6 +380,23 @@
             <span>{ytdlpOk ? "Actualizar yt-dlp" : "Instalar yt-dlp"}</span>
           {/if}
         </button>
+
+        {#if !isMobileOs && !ffmpegOk}
+          <button
+            type="button"
+            onclick={() => settings.runFfmpegInstall()}
+            disabled={settings.isInstallingFfmpeg}
+            class="flex w-full items-center justify-center gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/12 px-2.5 py-1.5 text-[11px] font-medium text-amber-200 hover:bg-amber-500/20 transition-colors cursor-pointer disabled:opacity-50"
+          >
+            {#if settings.isInstallingFfmpeg}
+              <Loader2 class="w-3 h-3 animate-spin" />
+              <span>Instalando FFmpeg…</span>
+            {:else}
+              <Download class="w-3 h-3 text-amber-300" />
+              <span>Instalar FFmpeg</span>
+            {/if}
+          </button>
+        {/if}
       </div>
     {/if}
   </div>

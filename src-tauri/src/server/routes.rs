@@ -1,12 +1,14 @@
+use std::net::IpAddr;
+use std::sync::Arc;
+
 use http::header::{
     ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN,
-    AUTHORIZATION, CONTENT_TYPE, ORIGIN, VARY,
+    AUTHORIZATION, CONTENT_TYPE, ORIGIN, RETRY_AFTER, VARY,
 };
 use http::{HeaderValue, Method, Request, Response, StatusCode};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper::body::Incoming;
-use tauri::AppHandle;
 
 use crate::config::{ALLOWED_CORS_ORIGINS, MAX_REQUEST_BODY_BYTES};
 use crate::error::AppError;
@@ -14,6 +16,8 @@ use crate::models::{
     PingResponse, RemoteDownloadPayload, RemoteDownloadQueued, RemoteTrackExistStatus,
     TrackItemQuery,
 };
+use crate::server::rate_limit::{resolve_client_ip, AuthRateLimiter};
+use crate::services::events::ProgressSink;
 use crate::services::{downloader, library, navidrome, updater, ytdlp};
 use crate::state::{constant_time_eq, AppState};
 
@@ -95,6 +99,22 @@ pub fn timeout_response() -> Response<HttpBody> {
     )
 }
 
+fn build_rate_limited_response(
+    retry_after_secs: u64,
+    allowed_origin: Option<&str>,
+) -> Response<HttpBody> {
+    let payload = serde_json::json!({
+        "code": "rate_limited",
+        "message": "Demasiados intentos de autenticación fallidos. Reintenta más tarde.",
+        "retry_after": retry_after_secs,
+    });
+    let mut resp = build_json_response(StatusCode::TOO_MANY_REQUESTS, &payload, allowed_origin);
+    if let Ok(val) = HeaderValue::from_str(&retry_after_secs.to_string()) {
+        resp.headers_mut().insert(RETRY_AFTER, val);
+    }
+    resp
+}
+
 fn extract_query_param(query: Option<&str>, key: &str) -> Option<String> {
     let q = query?;
     url::form_urlencoded::parse(q.as_bytes())
@@ -148,8 +168,11 @@ fn resolve_remote_target_dir(state: &AppState, mode: &str) -> std::path::PathBuf
 
 pub async fn handle_request(
     req: Request<Incoming>,
-    app: AppHandle,
+    peer_ip: IpAddr,
+    sink: Arc<dyn ProgressSink>,
     state: AppState,
+    rate_limiter: Arc<AuthRateLimiter>,
+    trust_proxy: bool,
 ) -> Response<HttpBody> {
     let origin_header = req.headers().get(ORIGIN).and_then(|v| v.to_str().ok());
     let cors_origin = allowed_cors_origin(origin_header).map(ToString::to_string);
@@ -169,6 +192,7 @@ pub async fn handle_request(
         return resp;
     }
 
+    let client_ip = resolve_client_ip(peer_ip, req.headers(), trust_proxy);
     let method = req.method().clone();
     let path = req.uri().path().to_string();
     let query = req.uri().query().map(ToString::to_string);
@@ -178,10 +202,23 @@ pub async fn handle_request(
         .and_then(|v| v.to_str().ok())
         .map(ToString::to_string);
 
+    if path.starts_with("/api/") {
+        if let Some(retry_after) = rate_limiter.check_blocked(client_ip) {
+            return build_rate_limited_response(retry_after, cors_ref);
+        }
+    }
+
     let expected_token = state.get_server_token();
     let authenticated = is_authorized(auth_header.as_deref(), &expected_token);
 
     if method == Method::GET && path == "/api/ping" {
+        if auth_header.is_some() {
+            if authenticated {
+                rate_limiter.record_success(client_ip);
+            } else {
+                rate_limiter.record_failure(client_ip);
+            }
+        }
         return build_json_response(
             StatusCode::OK,
             &PingResponse {
@@ -195,11 +232,15 @@ pub async fn handle_request(
         );
     }
 
-    if path.starts_with("/api/") && !authenticated {
-        return build_error_response(
-            AppError::Unauthorized("Token Bearer inválido o ausente".to_string()),
-            cors_ref,
-        );
+    if path.starts_with("/api/") {
+        if !authenticated {
+            rate_limiter.record_failure(client_ip);
+            return build_error_response(
+                AppError::Unauthorized("Token Bearer inválido o ausente".to_string()),
+                cors_ref,
+            );
+        }
+        rate_limiter.record_success(client_ip);
     }
 
     match (method.clone(), path.as_str()) {
@@ -246,7 +287,7 @@ pub async fn handle_request(
                 .to_string();
 
             match downloader::spawn_download_task(
-                app,
+                sink,
                 state,
                 id,
                 payload.url,

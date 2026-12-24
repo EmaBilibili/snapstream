@@ -138,6 +138,9 @@ jobs:
             npx tauri android init --ci
           fi
 
+      - name: Aplicar parche Android Share Target y Deep Link
+        run: node scripts/patch-android-share.mjs
+
       - name: Compilar APK Android
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then

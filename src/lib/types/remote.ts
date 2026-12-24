@@ -17,6 +17,8 @@ export interface ServerConfigView {
   has_navidrome_password: boolean;
   navidrome_configured: boolean;
   sponsorblock_enabled: boolean;
+  fetch_lyrics: boolean;
+  desktop_notifications: boolean;
 }
 
 export interface SaveServerConfigArgs {
@@ -27,6 +29,8 @@ export interface SaveServerConfigArgs {
   navidromeUser?: string | null;
   navidromePassword?: string | null;
   sponsorblockEnabled?: boolean;
+  fetchLyrics?: boolean;
+  desktopNotifications?: boolean;
 }
 
 export interface NavidromeScanResult {

@@ -60,6 +60,44 @@ pub fn validate_media_url(raw: &str) -> AppResult<Url> {
     Ok(parsed)
 }
 
+/// Validates a download target: accepts either a standard `http`/`https` media URL
+/// or an internal YouTube Music search specifier (`ytmsearch1:<query>` / `ytsearch1:<query>`).
+pub fn validate_download_target(raw: &str) -> AppResult<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidInput("La URL está vacía".to_string()));
+    }
+    if trimmed.starts_with('-') {
+        return Err(AppError::SecurityViolation(
+            "La URL no puede comenzar con '-'".to_string(),
+        ));
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(AppError::SecurityViolation(
+            "La URL contiene caracteres de control no permitidos".to_string(),
+        ));
+    }
+
+    for prefix in ["ytmsearch1:", "ytsearch1:"] {
+        if let Some(query) = trimmed.strip_prefix(prefix) {
+            let clean_query = query.trim();
+            if clean_query.is_empty() {
+                return Err(AppError::InvalidInput(
+                    "La consulta de búsqueda de pista está vacía".to_string(),
+                ));
+            }
+            if clean_query.len() > 300 {
+                return Err(AppError::InvalidInput(
+                    "La consulta de búsqueda excede el límite permitido".to_string(),
+                ));
+            }
+            return Ok(format!("{prefix}{clean_query}"));
+        }
+    }
+
+    Ok(validate_media_url(trimmed)?.to_string())
+}
+
 /// Checks whether an IP address is loopback, private, link-local, unspecified, multicast, or CGNAT.
 pub fn is_blocked_ip(ip: IpAddr) -> bool {
     match ip {
@@ -331,5 +369,21 @@ mod tests {
             normalize_social_url("https://music.youtube.com/watch?v=123&x=music.youtube.com"),
             "https://www.youtube.com/watch?v=123&x=music.youtube.com"
         );
+    }
+
+    #[test]
+    fn validates_download_targets_including_ytmsearch1() {
+        assert_eq!(
+            validate_download_target("ytmsearch1:Daft Punk - Instant Crush").unwrap(),
+            "ytmsearch1:Daft Punk - Instant Crush"
+        );
+        assert_eq!(
+            validate_download_target("ytsearch1:Kavinsky - Nightcall").unwrap(),
+            "ytsearch1:Kavinsky - Nightcall"
+        );
+        assert!(validate_download_target("ytmsearch1:   ").is_err());
+        assert!(validate_download_target("ytmsearch1:bad\nquery").is_err());
+        assert!(validate_download_target("file:///etc/passwd").is_err());
+        assert!(validate_download_target("--exec").is_err());
     }
 }

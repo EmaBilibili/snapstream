@@ -46,7 +46,11 @@ pub struct UpdateYtdlpResult {
     pub message: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerConfig {
     #[serde(default)]
     pub remote_download_dir: Option<String>,
@@ -62,6 +66,26 @@ pub struct ServerConfig {
     pub navidrome_password: Option<String>,
     #[serde(default)]
     pub sponsorblock_enabled: bool,
+    #[serde(default = "default_true")]
+    pub fetch_lyrics: bool,
+    #[serde(default = "default_true")]
+    pub desktop_notifications: bool,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            remote_download_dir: None,
+            remote_video_dir: None,
+            public_url: None,
+            navidrome_url: None,
+            navidrome_user: None,
+            navidrome_password: None,
+            sponsorblock_enabled: false,
+            fetch_lyrics: true,
+            desktop_notifications: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,6 +100,8 @@ pub struct ServerConfigView {
     pub has_navidrome_password: bool,
     pub navidrome_configured: bool,
     pub sponsorblock_enabled: bool,
+    pub fetch_lyrics: bool,
+    pub desktop_notifications: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -94,6 +120,10 @@ pub struct ServerConfigPatch {
     pub navidrome_password: Option<String>,
     #[serde(default)]
     pub sponsorblock_enabled: Option<bool>,
+    #[serde(default)]
+    pub fetch_lyrics: Option<bool>,
+    #[serde(default)]
+    pub desktop_notifications: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

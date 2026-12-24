@@ -14,6 +14,8 @@ import type {
   DownloadMode,
   DownloadProgressEvent,
   DownloadStatus,
+  DownloadTarget,
+  PlaylistEntry,
   QueueFilter,
   RemoteDownloadStatus
 } from "$lib/types";
@@ -130,6 +132,7 @@ class DownloadsStore {
   filter = $state<QueueFilter>("all");
   isSendingRemote = $state(false);
   isFlushingOutbox = $state(false);
+  isRetryingFailed = $state(false);
 
   private unlistenProgress: UnlistenFn | null = null;
   private unlistenRemoteQueued: UnlistenFn | null = null;
@@ -151,6 +154,7 @@ class DownloadsStore {
   errorCount = $derived(
     this.items.filter((item) => item.status === "error" || item.status === "cancelled").length
   );
+  failedCount = $derived(this.items.filter((item) => item.status === "error").length);
 
   filteredItems = $derived.by(() => {
     switch (this.filter) {
@@ -918,6 +922,129 @@ class DownloadsStore {
         mode: item.mode,
         quality: item.quality
       });
+    }
+  }
+
+  async enqueueDownload(params: {
+    url: string;
+    title: string;
+    thumbnail?: string | null;
+    mode: DownloadMode;
+    quality: string;
+    target?: DownloadTarget;
+    pcIp?: string;
+    silent?: boolean;
+  }): Promise<{ ok: boolean; needsConfig?: boolean; queuedOffline?: boolean }> {
+    const resolvedTarget = params.target ?? settings.downloadTarget;
+    const thumbnail = params.thumbnail ?? null;
+
+    if (resolvedTarget === "remote") {
+      return this.startRemote({
+        url: params.url,
+        title: params.title,
+        thumbnail,
+        mode: params.mode,
+        quality: params.quality,
+        pcIp: params.pcIp,
+        silent: params.silent
+      });
+    }
+
+    await this.startLocal({
+      url: params.url,
+      title: params.title,
+      thumbnail,
+      mode: params.mode,
+      quality: params.quality,
+      silent: params.silent
+    });
+    return { ok: true };
+  }
+
+  async enqueuePlaylist(
+    entries: PlaylistEntry[],
+    options: {
+      mode: DownloadMode;
+      quality: string;
+      fallbackThumbnail?: string | null;
+      target?: DownloadTarget;
+      onNeedsRemoteConfig?: () => void;
+      onProgress?: (sent: number, total: number) => void;
+      shouldCancel?: () => boolean;
+    }
+  ): Promise<{ sent: number; queuedOffline: number; cancelled: boolean }> {
+    let sent = 0;
+    let queuedOffline = 0;
+    let cancelled = false;
+    const total = entries.length;
+    const target = options.target ?? settings.downloadTarget;
+
+    for (const entry of entries) {
+      if (options.shouldCancel?.()) {
+        cancelled = true;
+        break;
+      }
+      const res = await this.enqueueDownload({
+        url: entry.url,
+        title: entry.title,
+        thumbnail: entry.thumbnail ?? options.fallbackThumbnail ?? null,
+        mode: options.mode,
+        quality: options.quality,
+        target,
+        silent: true
+      });
+      if (!res.ok && res.needsConfig) {
+        options.onNeedsRemoteConfig?.();
+        cancelled = true;
+        break;
+      }
+      if (res.queuedOffline) queuedOffline += 1;
+      sent += 1;
+      options.onProgress?.(sent, total);
+      await new Promise<void>((resolve) => setTimeout(resolve, 80));
+    }
+
+    return { sent, queuedOffline, cancelled };
+  }
+
+  async retryAllFailed(): Promise<number> {
+    if (this.isRetryingFailed) return 0;
+    const failedItems = this.items.filter((item) => item.status === "error");
+    if (failedItems.length === 0) return 0;
+
+    this.isRetryingFailed = true;
+    let retried = 0;
+    try {
+      const failedIds = new Set(failedItems.map((i) => i.id));
+      this.items = this.items.filter((item) => !failedIds.has(item.id));
+      this.saveHistory();
+
+      for (const item of failedItems) {
+        const res = await this.enqueueDownload({
+          url: item.url,
+          title: item.title,
+          thumbnail: item.thumbnail,
+          mode: item.mode,
+          quality: item.quality,
+          target: item.isRemote ? "remote" : "local",
+          silent: true
+        });
+        if (res.ok || res.queuedOffline) {
+          retried += 1;
+        }
+        await new Promise<void>((resolve) => setTimeout(resolve, 40));
+      }
+
+      if (retried > 0) {
+        toast.info(
+          retried === 1
+            ? "Reintentando 1 descarga fallida"
+            : `Reintentando ${retried} descargas fallidas`
+        );
+      }
+      return retried;
+    } finally {
+      this.isRetryingFailed = false;
     }
   }
 

@@ -33,6 +33,7 @@ export function isMusicPlatformUrl(url: string): boolean {
   return (
     lower.includes("music.youtube.com") ||
     lower.includes("open.spotify.com") ||
+    lower.includes("music.apple.com") ||
     lower.includes("soundcloud.com") ||
     lower.includes("bandcamp.com")
   );

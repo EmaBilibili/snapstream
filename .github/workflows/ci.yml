@@ -30,6 +30,9 @@ jobs:
       - name: Type-check SvelteKit
         run: npm run check
 
+      - name: Test Android Share Target patch script
+        run: node scripts/patch-android-share.test.mjs
+
       - name: Build frontend
         run: npm run build
 

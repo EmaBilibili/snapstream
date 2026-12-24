@@ -385,6 +385,13 @@ pub async fn get_media_info(state: &AppState, raw_url: &str) -> AppResult<MediaM
     let normalized = normalize_social_url(raw_url);
     let validated = validate_media_url(&normalized)?;
     let clean_url = validated.to_string();
+
+    if let Some(resolved) =
+        crate::services::music_resolver::resolve_music_url(&state.http_client, &clean_url).await?
+    {
+        return Ok(resolved);
+    }
+
     let ytdlp_path = require_ytdlp(state)?;
 
     let mut base_args = vec![
@@ -791,8 +798,14 @@ pub fn build_download_args(
         ]);
     }
 
+    let effective_target = if let Some(q) = target_url.strip_prefix("ytmsearch1:") {
+        format!("ytsearch1:{}", q.trim())
+    } else {
+        target_url.to_string()
+    };
+
     args.push("--".to_string());
-    args.push(target_url.to_string());
+    args.push(effective_target);
     args
 }
 

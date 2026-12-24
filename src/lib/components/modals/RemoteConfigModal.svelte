@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     AlertTriangle,
+    Camera,
     Check,
     Clipboard,
     Eye,
@@ -22,14 +23,23 @@
   import { extractErrorMessage } from "$lib/utils/format";
   import { parsePairingUri } from "$lib/utils/pairing";
   import Modal from "../ui/Modal.svelte";
+  import QrScannerPanel from "./QrScannerPanel.svelte";
 
   interface Props {
     open: boolean;
+    incomingPairingUri?: string | null;
+    onpairingconsumed?: () => void;
     onclose: () => void;
     onsaved: () => void;
   }
 
-  let { open, onclose, onsaved }: Props = $props();
+  let {
+    open,
+    incomingPairingUri = null,
+    onpairingconsumed,
+    onclose,
+    onsaved
+  }: Props = $props();
 
   // Isolated draft state so Cancel / X / Escape truly discards unsaved edits
   let draftLocalIp = $state("");
@@ -39,7 +49,9 @@
   let draftToken = $state("");
   let showToken = $state(false);
   let showManualPairInput = $state(false);
+  let showQrScanner = $state(false);
   let manualPairInput = $state("");
+  let wasOpen = false;
   let testStatus = $state<{
     kind: "idle" | "testing" | "ok" | "auth-error" | "error";
     message: string;
@@ -47,15 +59,27 @@
 
   $effect(() => {
     if (open) {
-      draftLocalIp = settings.remoteLocalIp;
-      draftPublicUrl = settings.remotePublicUrl;
-      draftTailscaleIp = settings.remoteTailscaleIp;
-      draftPreset = settings.remoteNetworkPreset;
-      draftToken = settings.remoteToken;
-      showToken = false;
-      showManualPairInput = false;
-      manualPairInput = "";
-      testStatus = { kind: "idle", message: "" };
+      if (!wasOpen) {
+        wasOpen = true;
+        draftLocalIp = settings.remoteLocalIp;
+        draftPublicUrl = settings.remotePublicUrl;
+        draftTailscaleIp = settings.remoteTailscaleIp;
+        draftPreset = settings.remoteNetworkPreset;
+        draftToken = settings.remoteToken;
+        showToken = false;
+        showManualPairInput = false;
+        showQrScanner = false;
+        manualPairInput = "";
+        testStatus = { kind: "idle", message: "" };
+      }
+      if (incomingPairingUri) {
+        const uri = incomingPairingUri;
+        onpairingconsumed?.();
+        applyPairingUri(uri);
+      }
+    } else {
+      wasOpen = false;
+      showQrScanner = false;
     }
   });
 
@@ -74,10 +98,16 @@
     draftToken = parsed.token;
     draftPreset = "auto";
     showManualPairInput = false;
+    showQrScanner = false;
     manualPairInput = "";
     toast.success("Enlace de emparejamiento aplicado. Probando conexión…");
     void runPresetTest();
     return true;
+  }
+
+  function handleQrDecoded(uri: string): void {
+    showQrScanner = false;
+    applyPairingUri(uri);
   }
 
   async function handlePastePairingLink() {
@@ -235,8 +265,8 @@
   {/snippet}
 
   <div class="space-y-4">
-    <!-- Quick Pairing Link Import -->
-    <div class="space-y-2 rounded-xl border border-indigo-400/25 bg-indigo-500/8 p-3">
+    <!-- Quick Pairing Link & QR Scanner Import -->
+    <div class="space-y-2.5 rounded-xl border border-indigo-400/25 bg-indigo-500/8 p-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex items-center gap-2 min-w-0">
           <Link2 class="w-4 h-4 shrink-0 text-indigo-300" />
@@ -244,15 +274,36 @@
             Emparejamiento en 1 toque
           </span>
         </div>
-        <button
-          type="button"
-          onclick={handlePastePairingLink}
-          class="inline-flex items-center gap-1.5 rounded-lg border border-indigo-400/40 bg-indigo-500/20 hover:bg-indigo-500/30 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-100 transition-colors cursor-pointer shrink-0"
-        >
-          <Clipboard class="w-3.5 h-3.5" />
-          <span>Pegar enlace de emparejamiento</span>
-        </button>
+        <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onclick={() => (showQrScanner = !showQrScanner)}
+            class={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition-colors cursor-pointer shrink-0 ${
+              showQrScanner
+                ? "border-indigo-400/60 bg-indigo-500/35 text-white"
+                : "border-white/15 bg-white/8 hover:bg-white/14 text-[#f4f4f5]"
+            }`}
+          >
+            <Camera class="w-3.5 h-3.5 text-indigo-300" />
+            <span>{showQrScanner ? "Cerrar escáner" : "Escanear QR"}</span>
+          </button>
+          <button
+            type="button"
+            onclick={handlePastePairingLink}
+            class="inline-flex items-center gap-1.5 rounded-lg border border-indigo-400/40 bg-indigo-500/20 hover:bg-indigo-500/30 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-100 transition-colors cursor-pointer shrink-0"
+          >
+            <Clipboard class="w-3.5 h-3.5" />
+            <span>Pegar enlace de emparejamiento</span>
+          </button>
+        </div>
       </div>
+
+      {#if open && showQrScanner}
+        <QrScannerPanel
+          ondecoded={handleQrDecoded}
+          onclose={() => (showQrScanner = false)}
+        />
+      {/if}
 
       {#if showManualPairInput}
         <div class="flex gap-2 pt-0.5">

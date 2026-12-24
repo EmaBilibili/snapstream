@@ -16,9 +16,10 @@
 
   interface Props {
     preview: MediaMetadata;
+    onopenremote?: () => void;
   }
 
-  let { preview }: Props = $props();
+  let { preview, onopenremote }: Props = $props();
   let imgFailed = $state(false);
 
   $effect(() => {
@@ -142,5 +143,5 @@
     </div>
   </div>
 
-  <PlaylistDrawer />
+  <PlaylistDrawer {onopenremote} />
 </section>

@@ -87,9 +87,10 @@ class MediaStore {
   existingMap = $state<Record<string, LibraryEntryState>>({});
   isCheckingLibrary = $state(false);
 
-  // Playlist drawer and batch dispatch
+  // Playlist drawer, track selection and batch dispatch
   showPlaylistDrawer = $state(false);
   playlistFilter = $state("");
+  selectedTrackKeys = $state<string[]>([]);
   isBatchDispatching = $state(false);
   batchSent = $state(0);
   batchTotal = $state(0);
@@ -130,6 +131,39 @@ class MediaStore {
         (e.uploader && e.uploader.toLowerCase().includes(q))
     );
   });
+
+  private selectedTrackSet = $derived(new Set(this.selectedTrackKeys));
+
+  selectedPlaylistEntries = $derived.by(() => {
+    if (!this.currentPreview?.is_playlist) return [];
+    return this.currentPreview.entries.filter((entry) =>
+      this.selectedTrackSet.has(entryKey(entry))
+    );
+  });
+
+  selectedPlaylistCount = $derived(this.selectedPlaylistEntries.length);
+
+  isTrackSelected(entry: PlaylistEntry): boolean {
+    return this.selectedTrackSet.has(entryKey(entry));
+  }
+
+  toggleTrackSelection(entry: PlaylistEntry): void {
+    const key = entryKey(entry);
+    if (this.selectedTrackSet.has(key)) {
+      this.selectedTrackKeys = this.selectedTrackKeys.filter((k) => k !== key);
+    } else {
+      this.selectedTrackKeys = [...this.selectedTrackKeys, key];
+    }
+  }
+
+  selectAllTracks(): void {
+    if (!this.currentPreview?.is_playlist) return;
+    this.selectedTrackKeys = this.currentPreview.entries.map((entry) => entryKey(entry));
+  }
+
+  selectNoTracks(): void {
+    this.selectedTrackKeys = [];
+  }
 
   isEntryInLibrary(entry: PlaylistEntry): LibraryEntryState | undefined {
     return this.existingMap[entryKey(entry)];
@@ -172,6 +206,7 @@ class MediaStore {
     this.isLoadingInfo = false;
     this.showPlaylistDrawer = false;
     this.playlistFilter = "";
+    this.selectedTrackKeys = [];
     this.existingMap = {};
   }
 
@@ -239,6 +274,7 @@ class MediaStore {
     this.currentPreview = null;
     this.showPlaylistDrawer = false;
     this.playlistFilter = "";
+    this.selectedTrackKeys = [];
     this.existingMap = {};
     this.isLoadingInfo = true;
 
@@ -267,6 +303,7 @@ class MediaStore {
       }
 
       if (data.is_playlist && data.entries.length > 0) {
+        this.selectedTrackKeys = data.entries.map((entry) => entryKey(entry));
         void this.checkLibraryForPlaylist(data.entries);
       } else if (!data.is_playlist) {
         void this.checkLibrary([{ id: raw, title: data.title, uploader: data.uploader }]);
@@ -448,7 +485,10 @@ class MediaStore {
     });
   }
 
-  private async dispatchPlaylistBatch(onNeedsRemoteConfig: () => void): Promise<void> {
+  async dispatchPlaylistBatch(
+    onNeedsRemoteConfig: () => void,
+    explicitEntries?: PlaylistEntry[]
+  ): Promise<void> {
     if (this.isBatchDispatching || !this.currentPreview) return;
 
     if (settings.downloadTarget === "remote" && !settings.hasRemoteConfig) {
@@ -458,10 +498,23 @@ class MediaStore {
     }
 
     const allEntries = this.currentPreview.entries;
-    const pending = allEntries.filter((e) => !this.existingMap[entryKey(e)]?.exists);
-    const skipped = allEntries.length - pending.length;
+    const chosenEntries = explicitEntries ?? this.selectedPlaylistEntries;
+    if (chosenEntries.length === 0) {
+      toast.warning("Selecciona al menos una pista para descargar");
+      return;
+    }
 
-    if (pending.length === 0) {
+    const isCustomSubset = chosenEntries.length < allEntries.length;
+    const pendingFromChosen = chosenEntries.filter((e) => !this.existingMap[entryKey(e)]?.exists);
+    const toDownload =
+      pendingFromChosen.length > 0
+        ? pendingFromChosen
+        : isCustomSubset
+          ? chosenEntries
+          : [];
+    const skipped = chosenEntries.length - toDownload.length;
+
+    if (toDownload.length === 0) {
       toast.success(`Todas las ${allEntries.length} pistas ya están en tu biblioteca`);
       return;
     }
@@ -469,7 +522,7 @@ class MediaStore {
     this.isBatchDispatching = true;
     this.cancelBatchFlag = false;
     this.batchSent = 0;
-    this.batchTotal = pending.length;
+    this.batchTotal = toDownload.length;
 
     const mode = this.selectedMode === "image" ? "audio" : this.selectedMode;
     const quality =
@@ -480,54 +533,34 @@ class MediaStore {
         : this.selectedQuality;
 
     if (skipped > 0) {
-      toast.info(`Omitiendo ${skipped} existentes. Encolando ${pending.length} nuevas…`);
+      toast.info(`Omitiendo ${skipped} existentes. Encolando ${toDownload.length} pistas…`);
     } else {
-      toast.info(`Encolando ${pending.length} pistas de la playlist…`);
+      toast.info(`Encolando ${toDownload.length} pistas seleccionadas…`);
     }
 
-    let queuedOffline = 0;
     try {
-      for (const entry of pending) {
+      const result = await downloads.enqueuePlaylist(toDownload, {
+        mode,
+        quality,
+        fallbackThumbnail: this.currentPreview.thumbnail ?? null,
+        onNeedsRemoteConfig,
+        onProgress: (sent) => {
+          this.batchSent = sent;
+        },
+        shouldCancel: () => this.cancelBatchFlag
+      });
+
+      if (result.cancelled) {
         if (this.cancelBatchFlag) {
-          toast.info(`Lote cancelado (${this.batchSent}/${this.batchTotal} enviadas)`);
-          break;
+          toast.info(`Lote cancelado (${result.sent}/${this.batchTotal} enviadas)`);
         }
-        const thumb = entry.thumbnail ?? this.currentPreview.thumbnail ?? null;
-        if (settings.downloadTarget === "remote") {
-          const res = await downloads.startRemote({
-            url: entry.url,
-            title: entry.title,
-            thumbnail: thumb,
-            mode,
-            quality,
-            silent: true
-          });
-          if (!res.ok && res.needsConfig) {
-            onNeedsRemoteConfig();
-            break;
-          }
-          if (res.queuedOffline) queuedOffline += 1;
-        } else {
-          await downloads.startLocal({
-            url: entry.url,
-            title: entry.title,
-            thumbnail: thumb,
-            mode,
-            quality,
-            silent: true
-          });
-        }
-        this.batchSent += 1;
-        // Brief yield so UI updates cleanly and IPC stays responsive
-        await new Promise<void>((resolve) => setTimeout(resolve, 80));
-      }
-      if (!this.cancelBatchFlag && this.batchSent > 0) {
-        if (queuedOffline > 0) {
+      } else if (result.sent > 0) {
+        if (result.queuedOffline > 0) {
           toast.info(
-            `${this.batchSent} pistas procesadas (${queuedOffline} esperando red para sincronizar)`
+            `${result.sent} pistas procesadas (${result.queuedOffline} esperando red para sincronizar)`
           );
         } else {
-          toast.success(`${this.batchSent} pistas añadidas a la cola`);
+          toast.success(`${result.sent} pistas añadidas a la cola`);
         }
       }
     } finally {

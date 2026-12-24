@@ -10,17 +10,28 @@
   import UrlInspector from "$lib/components/UrlInspector.svelte";
   import RemoteConfigModal from "$lib/components/modals/RemoteConfigModal.svelte";
   import ServerInfoModal from "$lib/components/modals/ServerInfoModal.svelte";
+  import ShareTargetModal from "$lib/components/modals/ShareTargetModal.svelte";
   import UpdateModal from "$lib/components/modals/UpdateModal.svelte";
   import { downloads } from "$lib/state/downloads.svelte";
   import { media } from "$lib/state/media.svelte";
   import { settings } from "$lib/state/settings.svelte";
   import { toast } from "$lib/state/toast.svelte";
   import { updater } from "$lib/state/updater.svelte";
+  import type { AndroidSharePayload } from "$lib/types";
+  import {
+    consumePendingAndroidPairingUri,
+    consumePendingAndroidShare,
+    deriveSharedTitle,
+    parseAndroidPairingInput,
+    parseAndroidShareInput
+  } from "$lib/utils/androidBridge";
   import { isHttpUrl } from "$lib/utils/format";
 
   let activeTab = $state<NavTab>("url");
   let showRemoteModal = $state(false);
   let showServerModal = $state(false);
+  let pendingShare = $state<AndroidSharePayload | null>(null);
+  let incomingPairingUri = $state<string | null>(null);
   let isDraggingUrl = $state(false);
   let dragDepth = 0;
 
@@ -105,12 +116,74 @@
     void media.search(clean);
   }
 
+  async function enqueueSharedAudioToPc(payload: AndroidSharePayload): Promise<void> {
+    const res = await downloads.enqueueDownload({
+      url: payload.url,
+      title: deriveSharedTitle(payload),
+      thumbnail: null,
+      mode: "audio",
+      quality: media.preferredAudioFormat,
+      target: "remote"
+    });
+    pendingShare = null;
+    if (res.needsConfig) {
+      showRemoteModal = true;
+    }
+  }
+
+  function handleIncomingAndroidShare(payload: AndroidSharePayload): void {
+    if (settings.autoSendSharedUrl && settings.hasRemoteConfig) {
+      void enqueueSharedAudioToPc(payload);
+      return;
+    }
+    pendingShare = payload;
+  }
+
+  function handleInspectSharedPayload(payload: AndroidSharePayload): void {
+    pendingShare = null;
+    activeTab = "url";
+    media.urlInput = payload.url;
+    void media.inspectUrl(payload.url);
+  }
+
+  function handleIncomingAndroidPairing(uri: string): void {
+    incomingPairingUri = uri;
+    showRemoteModal = true;
+  }
+
   onMount(() => {
     downloads.setOnTrackFinished((url, matchedFile) => {
       media.markFinishedByUrl(url, matchedFile);
     });
 
+    const handleAndroidShareEvent = (e: Event) => {
+      const detail = e instanceof CustomEvent ? (e.detail as unknown) : null;
+      const parsed = parseAndroidShareInput(detail);
+      if (parsed) {
+        handleIncomingAndroidShare(parsed);
+      }
+    };
+
+    const handleAndroidPairEvent = (e: Event) => {
+      const detail = e instanceof CustomEvent ? (e.detail as unknown) : null;
+      const uri = parseAndroidPairingInput(detail);
+      if (uri) {
+        handleIncomingAndroidPairing(uri);
+      }
+    };
+
+    window.addEventListener("snapstream-android-share", handleAndroidShareEvent);
+    window.addEventListener("snapstream-android-pair", handleAndroidPairEvent);
+
     void Promise.allSettled([settings.init(), downloads.init(), updater.init()]).then(() => {
+      const pendingPair = consumePendingAndroidPairingUri();
+      if (pendingPair) {
+        handleIncomingAndroidPairing(pendingPair);
+      }
+      const initialShare = consumePendingAndroidShare();
+      if (initialShare) {
+        handleIncomingAndroidShare(initialShare);
+      }
       void updater.check(false, settings.environment?.os);
     });
 
@@ -132,6 +205,8 @@
 
     return () => {
       window.removeEventListener("keydown", handleKeydown);
+      window.removeEventListener("snapstream-android-share", handleAndroidShareEvent);
+      window.removeEventListener("snapstream-android-pair", handleAndroidPairEvent);
       downloads.destroy();
       toast.destroy();
     };
@@ -196,7 +271,7 @@
             Suelta el enlace para inspeccionar
           </div>
           <div class="text-xs text-[#a1a1aa]">
-            YouTube, YouTube Music, Instagram, TikTok, Facebook o imagen directa
+            YouTube, YouTube Music, Spotify, Apple Music, Instagram, TikTok, X o imagen directa
           </div>
         </div>
       </div>
@@ -208,8 +283,21 @@
 
 <RemoteConfigModal
   open={showRemoteModal}
-  onclose={() => (showRemoteModal = false)}
+  {incomingPairingUri}
+  onpairingconsumed={() => (incomingPairingUri = null)}
+  onclose={() => {
+    showRemoteModal = false;
+    incomingPairingUri = null;
+  }}
   onsaved={() => void media.recheckCurrentLibrary()}
+/>
+
+<ShareTargetModal
+  open={pendingShare !== null}
+  share={pendingShare}
+  onclose={() => (pendingShare = null)}
+  onsendtopc={enqueueSharedAudioToPc}
+  oninspect={handleInspectSharedPayload}
 />
 
 <UpdateModal />

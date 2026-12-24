@@ -1,15 +1,21 @@
+pub mod rate_limit;
 pub mod routes;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
 use std::time::Duration;
 
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
-use tauri::AppHandle;
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
 
+use crate::config::MAX_SERVER_CONNECTIONS;
 use crate::models::NetworkIpInfo;
+use crate::server::rate_limit::{trust_proxy_enabled, AuthRateLimiter};
+use crate::services::events::ProgressSink;
 use crate::state::AppState;
 
 /// Determines the primary local IP address via a non-sending UDP route lookup.
@@ -194,7 +200,126 @@ pub fn list_local_ips() -> Vec<NetworkIpInfo> {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn start_embedded_server(app: AppHandle, state: AppState) {
+fn service_unavailable_response() -> Vec<u8> {
+    let body = r#"{"code":"service_unavailable","message":"Demasiadas conexiones simultáneas"}"#;
+    format!(
+        "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .into_bytes()
+}
+
+/// Serves the embedded HTTP API on an already-bound `TcpListener` until `state.shutdown_token`
+/// is cancelled. Enforces a concurrent connection cap and per-IP auth rate limiting.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub async fn serve_with_listener(
+    listener: TcpListener,
+    sink: Arc<dyn ProgressSink>,
+    state: AppState,
+) {
+    serve_with_listener_config(
+        listener,
+        sink,
+        state,
+        Arc::new(AuthRateLimiter::new()),
+        MAX_SERVER_CONNECTIONS,
+        trust_proxy_enabled(),
+    )
+    .await;
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+async fn serve_with_listener_config(
+    listener: TcpListener,
+    sink: Arc<dyn ProgressSink>,
+    state: AppState,
+    rate_limiter: Arc<AuthRateLimiter>,
+    max_connections: usize,
+    trust_proxy: bool,
+) {
+    let conn_semaphore = Arc::new(Semaphore::new(max_connections.max(1)));
+    state.set_server_running(true);
+    sink.refresh_tray(&state);
+    let shutdown = state.shutdown_token.clone();
+
+    loop {
+        tokio::select! {
+            _ = shutdown.cancelled() => {
+                break;
+            }
+            accept_res = listener.accept() => {
+                let (mut stream, peer_addr) = match accept_res {
+                    Ok(pair) => pair,
+                    Err(_) => continue,
+                };
+
+                let Ok(permit) = conn_semaphore.clone().try_acquire_owned() else {
+                    tokio::spawn(async move {
+                        let resp = service_unavailable_response();
+                        let _ = tokio::time::timeout(
+                            Duration::from_secs(2),
+                            stream.write_all(&resp),
+                        )
+                        .await;
+                        let _ = stream.shutdown().await;
+                    });
+                    continue;
+                };
+
+                let io = TokioIo::new(stream);
+                let sink_clone = sink.clone();
+                let state_clone = state.clone();
+                let limiter_clone = rate_limiter.clone();
+                let conn_shutdown = shutdown.clone();
+                let peer_ip = peer_addr.ip();
+
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    let service = service_fn(move |req| {
+                        let sink_inner = sink_clone.clone();
+                        let state_inner = state_clone.clone();
+                        let limiter_inner = limiter_clone.clone();
+                        async move {
+                            match tokio::time::timeout(
+                                Duration::from_secs(60),
+                                routes::handle_request(
+                                    req,
+                                    peer_ip,
+                                    sink_inner,
+                                    state_inner,
+                                    limiter_inner,
+                                    trust_proxy,
+                                ),
+                            )
+                            .await
+                            {
+                                Ok(resp) => Ok::<_, std::convert::Infallible>(resp),
+                                Err(_) => Ok(routes::timeout_response()),
+                            }
+                        }
+                    });
+
+                    let conn = http1::Builder::new()
+                        .timer(TokioTimer::new())
+                        .header_read_timeout(Duration::from_secs(15))
+                        .keep_alive(true)
+                        .serve_connection(io, service);
+
+                    tokio::select! {
+                        _ = conn_shutdown.cancelled() => {}
+                        _ = conn => {}
+                    }
+                });
+            }
+        }
+    }
+
+    state.set_server_running(false);
+    sink.refresh_tray(&state);
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn start_embedded_server(sink: Arc<dyn ProgressSink>, state: AppState) {
     let port = state.server_port;
     tauri::async_runtime::spawn(async move {
         let addr = SocketAddr::from(([0, 0, 0, 0], port));
@@ -203,64 +328,12 @@ pub fn start_embedded_server(app: AppHandle, state: AppState) {
             Err(e) => {
                 eprintln!("[SnapStream Remote] No se pudo iniciar servidor en {addr}: {e}");
                 state.set_server_running(false);
-                crate::platform::tray::refresh_tray_status(&app, &state);
+                sink.refresh_tray(&state);
                 return;
             }
         };
 
-        state.set_server_running(true);
-        crate::platform::tray::refresh_tray_status(&app, &state);
-        let shutdown = state.shutdown_token.clone();
-
-        loop {
-            tokio::select! {
-                _ = shutdown.cancelled() => {
-                    break;
-                }
-                accept_res = listener.accept() => {
-                    let (stream, _) = match accept_res {
-                        Ok(pair) => pair,
-                        Err(_) => continue,
-                    };
-                    let io = TokioIo::new(stream);
-                    let app_clone = app.clone();
-                    let state_clone = state.clone();
-                    let conn_shutdown = shutdown.clone();
-
-                    tauri::async_runtime::spawn(async move {
-                        let service = service_fn(move |req| {
-                            let app_inner = app_clone.clone();
-                            let state_inner = state_clone.clone();
-                            async move {
-                                match tokio::time::timeout(
-                                    Duration::from_secs(60),
-                                    routes::handle_request(req, app_inner, state_inner),
-                                )
-                                .await
-                                {
-                                    Ok(resp) => Ok::<_, std::convert::Infallible>(resp),
-                                    Err(_) => Ok(routes::timeout_response()),
-                                }
-                            }
-                        });
-
-                        let conn = http1::Builder::new()
-                            .timer(TokioTimer::new())
-                            .header_read_timeout(Duration::from_secs(15))
-                            .keep_alive(true)
-                            .serve_connection(io, service);
-
-                        tokio::select! {
-                            _ = conn_shutdown.cancelled() => {}
-                            _ = conn => {}
-                        }
-                    });
-                }
-            }
-        }
-
-        state.set_server_running(false);
-        crate::platform::tray::refresh_tray_status(&app, &state);
+        serve_with_listener(listener, sink, state).await;
     });
 }
 
@@ -311,5 +384,70 @@ mod tests {
             resp.starts_with("HTTP/1.1 200 OK"),
             "unexpected response: {resp}"
         );
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[tokio::test]
+    async fn loopback_http_server_enforces_auth_rate_limit_and_retry_after() {
+        use crate::services::events::HeadlessProgressSink;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let state = AppState::new(None, None);
+        let valid_token = state.get_server_token();
+        let shutdown_state = state.clone();
+        let sink: Arc<dyn ProgressSink> = Arc::new(HeadlessProgressSink);
+        let limiter = Arc::new(AuthRateLimiter::new());
+
+        let server_task = tokio::spawn(async move {
+            serve_with_listener_config(listener, sink, state, limiter, 16, false).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+
+        // 1. Three bad attempts on protected /api/downloads -> 401
+        for _ in 0..3 {
+            let resp = client
+                .get(format!("{base}/api/downloads"))
+                .bearer_auth("wrong-token")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), reqwest::StatusCode::UNAUTHORIZED);
+        }
+
+        // 2. Two bad Authorization headers on /api/ping -> counted as failures #4 and #5
+        for _ in 0..2 {
+            let resp = client
+                .get(format!("{base}/api/ping"))
+                .bearer_auth("still-wrong")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        }
+
+        // 3. Sixth request must be rate-limited with 429 + Retry-After header
+        let blocked = client
+            .get(format!("{base}/api/downloads"))
+            .bearer_auth(&valid_token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(blocked.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+        let retry_after = blocked
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0);
+        assert!(
+            (1..=15).contains(&retry_after),
+            "expected Retry-After in 1..=15, got {retry_after}"
+        );
+
+        shutdown_state.shutdown_token.cancel();
+        let _ = server_task.await;
     }
 }

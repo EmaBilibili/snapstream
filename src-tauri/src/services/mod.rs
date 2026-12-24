@@ -1,7 +1,10 @@
 pub mod binaries;
 pub mod downloader;
+pub mod events;
 pub mod library;
+pub mod lyrics;
 pub mod metadata;
+pub mod music_resolver;
 pub mod navidrome;
 pub mod remote_client;
 pub mod security;

@@ -4,6 +4,7 @@ import {
   getDefaultDownloadDir,
   getServerConfig,
   getServerInfo,
+  installFfmpeg as installFfmpegIpc,
   pingRemoteServer,
   regenerateServerToken,
   saveServerConfig as saveServerConfigIpc,
@@ -32,7 +33,8 @@ const KEYS = {
   tailscaleIp: "snapstream_tailscale_ip",
   preset: "snapstream_network_preset",
   remoteIp: "snapstream_remote_ip",
-  remoteToken: "snapstream_remote_token"
+  remoteToken: "snapstream_remote_token",
+  autoSendShare: "snapstream_auto_send_share"
 } as const;
 
 const ROUTE_CACHE_TTL_MS = 30_000;
@@ -69,6 +71,7 @@ class SettingsStore {
 
   environment = $state<EnvironmentInfo | null>(null);
   isUpdatingYtdlp = $state(false);
+  isInstallingFfmpeg = $state(false);
   serverInfo = $state<ServerInfo | null>(null);
   isRegeneratingToken = $state(false);
 
@@ -77,6 +80,17 @@ class SettingsStore {
   isScanningNavidrome = $state(false);
   autostartEnabled = $state(false);
   isTogglingAutostart = $state(false);
+  private _autoSendSharedUrl = $state(false);
+
+  get autoSendSharedUrl(): boolean {
+    return this._autoSendSharedUrl;
+  }
+
+  set autoSendSharedUrl(value: boolean) {
+    const next = Boolean(value);
+    this._autoSendSharedUrl = next;
+    writeStorage(KEYS.autoSendShare, next ? "1" : "0");
+  }
 
   private remoteTestSeq = 0;
   private routeCacheHost = "";
@@ -195,6 +209,8 @@ class SettingsStore {
     }
 
     this.remoteToken = readStorage(KEYS.remoteToken) ?? "";
+    const savedAutoSend = readStorage(KEYS.autoSendShare);
+    this._autoSendSharedUrl = savedAutoSend === "1" || savedAutoSend === "true";
   }
 
   async init(): Promise<void> {
@@ -314,6 +330,10 @@ class SettingsStore {
     }
   }
 
+  async checkEnvironment(): Promise<void> {
+    return this.refreshEnvironment();
+  }
+
   async refreshServerInfo(): Promise<void> {
     try {
       this.serverInfo = await getServerInfo();
@@ -411,6 +431,20 @@ class SettingsStore {
       toast.error(`Error actualizando yt-dlp: ${extractErrorMessage(err)}`);
     } finally {
       this.isUpdatingYtdlp = false;
+    }
+  }
+
+  async runFfmpegInstall(): Promise<void> {
+    if (this.isInstallingFfmpeg) return;
+    this.isInstallingFfmpeg = true;
+    try {
+      const msg = await installFfmpegIpc();
+      toast.success(msg || "FFmpeg instalado correctamente");
+      await this.checkEnvironment();
+    } catch (err: unknown) {
+      toast.error(extractErrorMessage(err));
+    } finally {
+      this.isInstallingFfmpeg = false;
     }
   }
 

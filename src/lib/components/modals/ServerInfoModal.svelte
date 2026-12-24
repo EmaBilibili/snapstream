@@ -2,11 +2,13 @@
   import { open as openDialog } from "@tauri-apps/plugin-dialog";
   import { renderSVG } from "uqr";
   import {
+    Bell,
     Check,
     Copy,
     Disc3,
     Eye,
     EyeOff,
+    FileText,
     FolderOpen,
     Globe,
     Link2,
@@ -44,6 +46,8 @@
   let draftNavidromeUser = $state("");
   let draftNavidromePassword = $state("");
   let draftSponsorblock = $state(false);
+  let draftFetchLyrics = $state(true);
+  let draftDesktopNotifications = $state(true);
   let showNavPassword = $state(false);
   let seededForOpen = false;
 
@@ -56,6 +60,8 @@
     draftNavidromeUser = cfg?.navidrome_user ?? "";
     draftNavidromePassword = "";
     draftSponsorblock = Boolean(cfg?.sponsorblock_enabled);
+    draftFetchLyrics = cfg?.fetch_lyrics ?? true;
+    draftDesktopNotifications = cfg?.desktop_notifications ?? true;
   }
 
   $effect(() => {
@@ -137,7 +143,9 @@
       navidromeUrl: draftNavidromeUrl.trim(),
       navidromeUser: draftNavidromeUser.trim(),
       navidromePassword: draftNavidromePassword.length > 0 ? draftNavidromePassword : null,
-      sponsorblockEnabled: draftSponsorblock
+      sponsorblockEnabled: draftSponsorblock,
+      fetchLyrics: draftFetchLyrics,
+      desktopNotifications: draftDesktopNotifications
     });
     if (ok) {
       syncDraftFromConfig();
@@ -592,6 +600,70 @@
             ></span>
           </button>
         </div>
+
+        <!-- LRCLIB Synced Lyrics toggle -->
+        <div class="flex items-center justify-between gap-3 rounded-lg border border-white/8 bg-[#090b11] px-3 py-2">
+          <div class="min-w-0">
+            <div class="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#e4e4e7]">
+              <FileText class="w-3.5 h-3.5 text-indigo-300" />
+              <span>Letras sincronizadas (.lrc vía LRCLIB)</span>
+            </div>
+            <div class="text-[10px] text-[#94a3b8]">
+              Descarga automáticamente archivos .lrc junto a cada pista de audio para Navidrome y Symfonium.
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={draftFetchLyrics}
+            aria-label="Activar letras sincronizadas (.lrc vía LRCLIB)"
+            onclick={() => (draftFetchLyrics = !draftFetchLyrics)}
+            class={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
+              draftFetchLyrics
+                ? "border-indigo-400/60 bg-indigo-500/80"
+                : "border-white/15 bg-white/10"
+            }`}
+          >
+            <span
+              class={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
+                draftFetchLyrics ? "translate-x-4" : "translate-x-0.5"
+              }`}
+            ></span>
+          </button>
+        </div>
+
+        <!-- Desktop Notifications toggle -->
+        {#if isDesktop}
+          <div class="flex items-center justify-between gap-3 rounded-lg border border-white/8 bg-[#090b11] px-3 py-2">
+            <div class="min-w-0">
+              <div class="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#e4e4e7]">
+                <Bell class="w-3.5 h-3.5 text-indigo-300" />
+                <span>Notificaciones al minimizar</span>
+              </div>
+              <div class="text-[10px] text-[#94a3b8]">
+                Muestra avisos nativos del sistema al terminar o fallar una descarga con la ventana oculta.
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={draftDesktopNotifications}
+              aria-label="Activar notificaciones al minimizar"
+              onclick={() => (draftDesktopNotifications = !draftDesktopNotifications)}
+              class={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
+                draftDesktopNotifications
+                  ? "border-indigo-400/60 bg-indigo-500/80"
+                  : "border-white/15 bg-white/10"
+              }`}
+            >
+              <span
+                class={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
+                  draftDesktopNotifications ? "translate-x-4" : "translate-x-0.5"
+                }`}
+              ></span>
+            </button>
+          </div>
+        {/if}
 
         <!-- Desktop Autostart toggle -->
         {#if isDesktop}

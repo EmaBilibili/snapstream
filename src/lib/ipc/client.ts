@@ -208,7 +208,7 @@ export function getServerConfig(): Promise<ServerConfigView> {
   return call<ServerConfigView>("get_server_config");
 }
 
-/** 21. Persist server destination, Navidrome, and SponsorBlock configuration */
+/** 21. Persist server destination, Navidrome, SponsorBlock, lyrics, and notifications config */
 export function saveServerConfig(args: SaveServerConfigArgs): Promise<ServerConfigView> {
   const payload: Record<string, unknown> = {};
   if (args.remoteDownloadDir !== undefined) payload.remoteDownloadDir = args.remoteDownloadDir;
@@ -218,6 +218,10 @@ export function saveServerConfig(args: SaveServerConfigArgs): Promise<ServerConf
   if (args.navidromeUser !== undefined) payload.navidromeUser = args.navidromeUser;
   if (args.navidromePassword !== undefined) payload.navidromePassword = args.navidromePassword;
   if (args.sponsorblockEnabled !== undefined) payload.sponsorblockEnabled = args.sponsorblockEnabled;
+  if (args.fetchLyrics !== undefined) payload.fetchLyrics = args.fetchLyrics;
+  if (args.desktopNotifications !== undefined) {
+    payload.desktopNotifications = args.desktopNotifications;
+  }
   return call<ServerConfigView>("save_server_config", payload);
 }
 
@@ -239,6 +243,11 @@ export function setAutostartEnabled(enabled: boolean): Promise<boolean> {
 /** 25. List active and recent remote downloads received by the local embedded server */
 export function listLocalRemoteDownloads(): Promise<RemoteDownloadStatus[]> {
   return call<RemoteDownloadStatus[]>("list_local_remote_downloads");
+}
+
+/** 26. Auto-install FFmpeg + FFprobe (Windows) or return OS package manager instructions */
+export function installFfmpeg(): Promise<string> {
+  return call<string>("install_ffmpeg");
 }
 
 /** Event subscription: local download progress stream */
@@ -264,7 +273,7 @@ export async function getAppVersion(): Promise<string> {
   try {
     return await getVersion();
   } catch {
-    return "0.4.0";
+    return "0.5.0";
   }
 }
 

@@ -1,6 +1,6 @@
 [package]
 name = "snapstream"
-version = "0.4.0"
+version = "0.5.0"
 description = "Cross-platform media downloader and remote music manager"
 authors = ["EmaBilibili"]
 edition = "2021"
@@ -46,6 +46,7 @@ thiserror = "2"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 md-5 = "0.10"
+sha2 = "0.10"
 walkdir = "2"
 percent-encoding = "2"
 http = "1"
@@ -57,6 +58,8 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 tauri-plugin-updater = "2.13.2"
 tauri-plugin-single-instance = "2"
 tauri-plugin-autostart = "2"
+tauri-plugin-notification = "2"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libloading = "0.7"

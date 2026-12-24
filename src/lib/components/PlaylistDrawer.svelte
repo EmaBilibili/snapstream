@@ -1,41 +1,75 @@
 <script lang="ts">
-  import { Check, Music, Search, X } from "lucide-svelte";
+  import { Check, Download, Loader2, Music, Search, X } from "lucide-svelte";
   import { media } from "$lib/state/media.svelte";
   import { formatDuration } from "$lib/utils/format";
 
+  interface Props {
+    onopenremote?: () => void;
+  }
+
+  let { onopenremote }: Props = $props();
+
   let totalCount = $derived(media.currentPreview?.entries.length ?? 0);
+  let selectedCount = $derived(media.selectedPlaylistCount);
   let filtered = $derived(media.filteredPlaylistEntries);
+
+  async function handleDownloadSelected() {
+    if (selectedCount === 0 || media.isBatchDispatching) return;
+    await media.dispatchPlaylistBatch(() => onopenremote?.());
+  }
 </script>
 
 {#if media.currentPreview?.is_playlist && media.showPlaylistDrawer}
   <div class="border-t border-white/8 pt-3.5 space-y-3">
-    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-      <div class="flex items-center gap-2 text-xs text-[#a1a1aa]">
-        <span>
-          Mostrando <strong class="text-[#f4f4f5] font-tech">{filtered.length}</strong> de
-          <strong class="text-[#f4f4f5] font-tech">{totalCount}</strong> pistas
-        </span>
-      </div>
-
-      <div class="relative w-full sm:w-64">
-        <Search class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[#a1a1aa]" />
-        <input
-          type="text"
-          bind:value={media.playlistFilter}
-          placeholder="Filtrar pistas…"
-          aria-label="Filtrar pistas de la playlist"
-          class="w-full rounded-lg border border-white/10 bg-[#0d1018] pl-8 pr-8 py-1.5 text-xs text-[#f4f4f5] placeholder-[#94a3b8] focus:border-indigo-400/70 focus:outline-none transition-colors"
-        />
-        {#if media.playlistFilter}
+    <div class="flex flex-col gap-2.5">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center gap-2 text-xs text-[#a1a1aa]">
+          <span class="inline-flex items-center gap-1 rounded-full border border-indigo-400/35 bg-indigo-500/15 px-2 py-0.5 font-tech text-[11px] font-semibold text-indigo-200">
+            {selectedCount} / {totalCount}
+          </span>
           <button
             type="button"
-            onclick={() => (media.playlistFilter = "")}
-            aria-label="Limpiar filtro"
-            class="absolute right-2 top-1/2 -translate-y-1/2 text-[#a1a1aa] hover:text-white cursor-pointer"
+            onclick={() => media.selectAllTracks()}
+            disabled={selectedCount === totalCount}
+            class="rounded-md border border-white/10 bg-white/5 hover:bg-white/12 px-2 py-1 text-[11px] font-medium text-[#e4e4e7] transition-colors cursor-pointer disabled:opacity-40"
           >
-            <X class="w-3.5 h-3.5" />
+            Todas
           </button>
-        {/if}
+          <button
+            type="button"
+            onclick={() => media.selectNoTracks()}
+            disabled={selectedCount === 0}
+            class="rounded-md border border-white/10 bg-white/5 hover:bg-white/12 px-2 py-1 text-[11px] font-medium text-[#e4e4e7] transition-colors cursor-pointer disabled:opacity-40"
+          >
+            Ninguna
+          </button>
+          {#if media.playlistFilter.trim()}
+            <span class="text-[11px] text-[#94a3b8]">
+              Mostrando <strong class="text-[#f4f4f5] font-tech">{filtered.length}</strong>
+            </span>
+          {/if}
+        </div>
+
+        <div class="relative w-full sm:w-64">
+          <Search class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[#a1a1aa]" />
+          <input
+            type="text"
+            bind:value={media.playlistFilter}
+            placeholder="Filtrar pistas…"
+            aria-label="Filtrar pistas de la playlist"
+            class="w-full rounded-lg border border-white/10 bg-[#0d1018] pl-8 pr-8 py-1.5 text-xs text-[#f4f4f5] placeholder-[#94a3b8] focus:border-indigo-400/70 focus:outline-none transition-colors"
+          />
+          {#if media.playlistFilter}
+            <button
+              type="button"
+              onclick={() => (media.playlistFilter = "")}
+              aria-label="Limpiar filtro"
+              class="absolute right-2 top-1/2 -translate-y-1/2 text-[#a1a1aa] hover:text-white cursor-pointer"
+            >
+              <X class="w-3.5 h-3.5" />
+            </button>
+          {/if}
+        </div>
       </div>
     </div>
 
@@ -48,10 +82,22 @@
         {#each filtered as entry, idx (entry.url || entry.id || `${idx}_${entry.title}`)}
           {@const libState = media.isEntryInLibrary(entry)}
           {@const duration = formatDuration(entry.duration, entry.duration_string)}
+          {@const isSelected = media.isTrackSelected(entry)}
           <li
-            class="flex items-center justify-between gap-3 rounded-xl border border-white/6 bg-[#0d1018]/80 px-3 py-2 text-xs hover:border-white/14 hover:bg-[#171b28]/70 transition-colors"
+            class={`flex items-center justify-between gap-3 rounded-xl border px-3 py-2 text-xs transition-colors ${
+              isSelected
+                ? "border-indigo-400/25 bg-[#0d1018]/90 hover:border-indigo-400/40 hover:bg-[#171b28]/70"
+                : "border-white/5 bg-[#090b11]/60 opacity-65 hover:opacity-90"
+            }`}
           >
-            <div class="flex items-center gap-2.5 min-w-0 flex-1">
+            <label class="flex items-center gap-2.5 min-w-0 flex-1 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={isSelected}
+                onchange={() => media.toggleTrackSelection(entry)}
+                aria-label={`Seleccionar ${entry.title}`}
+                class="h-4 w-4 shrink-0 rounded border-white/20 bg-[#090b11] accent-indigo-500 cursor-pointer"
+              />
               <span class="font-tech text-[11px] text-[#94a3b8] w-6 shrink-0 text-right">
                 {idx + 1}
               </span>
@@ -70,7 +116,7 @@
                   </div>
                 {/if}
               </div>
-            </div>
+            </label>
 
             {#if libState?.exists}
               <span
@@ -90,5 +136,22 @@
         {/each}
       </ul>
     {/if}
+
+    <div class="flex items-center justify-end pt-0.5">
+      <button
+        type="button"
+        onclick={handleDownloadSelected}
+        disabled={selectedCount === 0 || media.isBatchDispatching}
+        class="studio-btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+      >
+        {#if media.isBatchDispatching}
+          <Loader2 class="w-3.5 h-3.5 animate-spin" />
+          <span>Encolando {media.batchSent}/{media.batchTotal}…</span>
+        {:else}
+          <Download class="w-3.5 h-3.5" />
+          <span>Descargar {selectedCount} seleccionadas</span>
+        {/if}
+      </button>
+    </div>
   </div>
 {/if}

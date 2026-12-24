@@ -82,6 +82,11 @@ pub async fn update_ytdlp(state: State<'_, AppState>) -> AppResult<UpdateYtdlpRe
 }
 
 #[tauri::command]
+pub async fn install_ffmpeg(state: State<'_, AppState>) -> AppResult<String> {
+    binaries::install_ffmpeg(&state).await
+}
+
+#[tauri::command]
 pub fn get_server_info(state: State<'_, AppState>) -> ServerInfo {
     let ip = get_primary_local_ip();
     let ips = list_local_ips();
@@ -117,6 +122,8 @@ pub fn save_server_config(
     navidrome_user: Option<String>,
     navidrome_password: Option<String>,
     sponsorblock_enabled: Option<bool>,
+    fetch_lyrics: Option<bool>,
+    desktop_notifications: Option<bool>,
 ) -> AppResult<ServerConfigView> {
     state.update_server_config(ServerConfigPatch {
         remote_download_dir,
@@ -126,6 +133,8 @@ pub fn save_server_config(
         navidrome_user,
         navidrome_password,
         sponsorblock_enabled,
+        fetch_lyrics,
+        desktop_notifications,
     })
 }
 

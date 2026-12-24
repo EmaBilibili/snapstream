@@ -352,6 +352,13 @@ impl AppState {
             .unwrap_or(false)
     }
 
+    pub fn server_config(&self) -> ServerConfig {
+        self.server_config
+            .lock()
+            .map(|c| c.clone())
+            .unwrap_or_default()
+    }
+
     pub fn server_config_view(&self) -> ServerConfigView {
         let cfg = self
             .server_config
@@ -390,6 +397,8 @@ impl AppState {
             has_navidrome_password,
             navidrome_configured,
             sponsorblock_enabled: cfg.sponsorblock_enabled,
+            fetch_lyrics: cfg.fetch_lyrics,
+            desktop_notifications: cfg.desktop_notifications,
         }
     }
 
@@ -475,6 +484,14 @@ impl AppState {
 
         if let Some(enabled) = patch.sponsorblock_enabled {
             next.sponsorblock_enabled = enabled;
+        }
+
+        if let Some(fetch_lyrics) = patch.fetch_lyrics {
+            next.fetch_lyrics = fetch_lyrics;
+        }
+
+        if let Some(desktop_notifications) = patch.desktop_notifications {
+            next.desktop_notifications = desktop_notifications;
         }
 
         if let Some(dir) = self.app_data_dir.as_deref() {
@@ -637,12 +654,16 @@ mod tests {
                 navidrome_user: Some("admin".to_string()),
                 navidrome_password: Some("supersecret".to_string()),
                 sponsorblock_enabled: Some(true),
+                fetch_lyrics: None,
+                desktop_notifications: None,
             })
             .unwrap();
 
         assert!(view1.has_navidrome_password);
         assert!(view1.navidrome_configured);
         assert!(view1.sponsorblock_enabled);
+        assert!(view1.fetch_lyrics);
+        assert!(view1.desktop_notifications);
         assert_eq!(
             view1.navidrome_url.as_deref(),
             Some("http://127.0.0.1:4533")
@@ -689,12 +710,16 @@ mod tests {
                 navidrome_user: Some("dj".to_string()),
                 navidrome_password: None,
                 sponsorblock_enabled: Some(false),
+                fetch_lyrics: Some(false),
+                desktop_notifications: Some(false),
                 ..Default::default()
             })
             .unwrap();
         assert!(view2.has_navidrome_password);
         assert!(view2.navidrome_configured);
         assert!(!view2.sponsorblock_enabled);
+        assert!(!view2.fetch_lyrics);
+        assert!(!view2.desktop_notifications);
         assert_eq!(view2.navidrome_user.as_deref(), Some("dj"));
         assert_eq!(
             view2.public_url.as_deref(),
