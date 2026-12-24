@@ -1,5 +1,6 @@
 <script lang="ts">
   import { Check, Download, Loader2, Music, Search, X } from "lucide-svelte";
+  import { discover } from "$lib/state/discover.svelte";
   import { media } from "$lib/state/media.svelte";
   import { formatDuration } from "$lib/utils/format";
 
@@ -15,7 +16,10 @@
 
   async function handleDownloadSelected() {
     if (selectedCount === 0 || media.isBatchDispatching) return;
-    await media.dispatchPlaylistBatch(() => onopenremote?.());
+    const dispatched = await media.dispatchPlaylistBatch(() => onopenremote?.());
+    if (dispatched && discover.discoverContextItemId) {
+      void discover.dismissActiveContext();
+    }
   }
 </script>
 

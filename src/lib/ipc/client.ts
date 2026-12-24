@@ -5,6 +5,7 @@ import type {
   ArtistPreferencesView,
   CleanLibraryResult,
   DiscoverArtistAction,
+  DiscoverDismissAction,
   DiscoverFeed,
   DownloadProgressEvent,
   EnvironmentInfo,
@@ -280,10 +281,16 @@ export function installFfmpeg(): Promise<string> {
 export function getDiscoverFeed(options?: {
   country?: string;
   forceRefresh?: boolean;
+  playlistPage?: number;
+  playlistCategory?: string;
 }): Promise<DiscoverFeed> {
   const args: Record<string, unknown> = {};
   if (options?.country) args.country = options.country;
   if (options?.forceRefresh !== undefined) args.forceRefresh = options.forceRefresh;
+  if (typeof options?.playlistPage === "number" && Number.isFinite(options.playlistPage)) {
+    args.playlistPage = Math.max(0, Math.floor(options.playlistPage));
+  }
+  if (options?.playlistCategory) args.playlistCategory = options.playlistCategory;
   return call<DiscoverFeed>("get_discover_feed", args);
 }
 
@@ -310,12 +317,22 @@ export function updateDiscoverArtists(
 /** 30. Fetch Discover / Radar feed via remote SnapStream PC (with PC library Radar) */
 export function remoteGetDiscoverFeed(
   pcIp: string,
-  options?: { token?: string; country?: string; forceRefresh?: boolean }
+  options?: {
+    token?: string;
+    country?: string;
+    forceRefresh?: boolean;
+    playlistPage?: number;
+    playlistCategory?: string;
+  }
 ): Promise<DiscoverFeed> {
   const args: Record<string, unknown> = { pcIp };
   if (options?.token && options.token.trim()) args.token = options.token.trim();
   if (options?.country) args.country = options.country;
   if (options?.forceRefresh !== undefined) args.forceRefresh = options.forceRefresh;
+  if (typeof options?.playlistPage === "number" && Number.isFinite(options.playlistPage)) {
+    args.playlistPage = Math.max(0, Math.floor(options.playlistPage));
+  }
+  if (options?.playlistCategory) args.playlistCategory = options.playlistCategory;
   return call<DiscoverFeed>("remote_get_discover_feed", args);
 }
 
@@ -341,6 +358,26 @@ export function remoteUpdateDiscoverArtists(
   const payload: Record<string, unknown> = { pcIp, action, artist };
   if (token && token.trim()) payload.token = token.trim();
   return call<ArtistPreferencesView>("remote_update_discover_artists", payload);
+}
+
+/** 32b. Dismiss, undismiss, or clear Discover recommendations locally */
+export function updateDiscoverDismiss(
+  action: DiscoverDismissAction,
+  itemId: string
+): Promise<string[]> {
+  return call<string[]>("update_discover_dismiss", { action, itemId });
+}
+
+/** 32c. Dismiss, undismiss, or clear Discover recommendations on a remote SnapStream PC */
+export function remoteUpdateDiscoverDismiss(
+  pcIp: string,
+  action: DiscoverDismissAction,
+  itemId: string,
+  token?: string
+): Promise<string[]> {
+  const payload: Record<string, unknown> = { pcIp, action, itemId };
+  if (token && token.trim()) payload.token = token.trim();
+  return call<string[]>("remote_update_discover_dismiss", payload);
 }
 
 /** 33. Scan library for leftover artifacts and duplicate audio formats (.m3u8 protected) */
@@ -419,7 +456,7 @@ export async function getAppVersion(): Promise<string> {
   try {
     return await getVersion();
   } catch {
-    return "0.6.1";
+    return "0.6.2";
   }
 }
 

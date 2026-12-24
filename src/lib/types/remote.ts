@@ -22,6 +22,7 @@ export interface ServerConfigView {
   discover_country: string;
   followed_artists: string[];
   muted_artists: string[];
+  dismissed_discover_ids?: string[];
   max_concurrent_downloads: number;
   rate_limit: string | null;
   organize_by_artist_album: boolean;

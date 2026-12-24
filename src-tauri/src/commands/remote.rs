@@ -86,6 +86,8 @@ pub async fn remote_get_discover_feed(
     token: Option<String>,
     country: Option<String>,
     force_refresh: Option<bool>,
+    playlist_page: Option<u32>,
+    playlist_category: Option<String>,
 ) -> AppResult<DiscoverFeed> {
     remote_client::remote_get_discover_feed(
         &state.http_client,
@@ -93,6 +95,8 @@ pub async fn remote_get_discover_feed(
         token.as_deref(),
         country.as_deref(),
         force_refresh.unwrap_or(false),
+        playlist_page,
+        playlist_category.as_deref(),
     )
     .await
 }
@@ -131,6 +135,24 @@ pub async fn remote_update_discover_artists(
         token.as_deref(),
         &action,
         &artist,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn remote_update_discover_dismiss(
+    state: State<'_, AppState>,
+    pc_ip: String,
+    token: Option<String>,
+    action: String,
+    item_id: String,
+) -> AppResult<Vec<String>> {
+    remote_client::remote_update_discover_dismiss(
+        &state.http_client,
+        &pc_ip,
+        token.as_deref(),
+        &action,
+        &item_id,
     )
     .await
 }

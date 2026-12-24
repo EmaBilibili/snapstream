@@ -10,8 +10,17 @@ pub async fn get_discover_feed(
     state: State<'_, AppState>,
     country: Option<String>,
     force_refresh: Option<bool>,
+    playlist_page: Option<u32>,
+    playlist_category: Option<String>,
 ) -> AppResult<DiscoverFeed> {
-    discover::get_discover_feed(&state, country, force_refresh.unwrap_or(false)).await
+    discover::get_discover_feed(
+        &state,
+        country,
+        force_refresh.unwrap_or(false),
+        playlist_page,
+        playlist_category,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -37,4 +46,13 @@ pub async fn update_discover_artists(
     artist: String,
 ) -> AppResult<ArtistPreferencesView> {
     discover::update_discover_artists(&state, &action, &artist).await
+}
+
+#[tauri::command]
+pub async fn update_discover_dismiss(
+    state: State<'_, AppState>,
+    action: String,
+    item_id: String,
+) -> AppResult<Vec<String>> {
+    state.update_discover_dismiss(&action, &item_id)
 }

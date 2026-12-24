@@ -4,16 +4,32 @@ pub const MAX_CONCURRENT_DOWNLOADS: usize = 3;
 pub const MIN_CONCURRENT_DOWNLOADS: u8 = 1;
 pub const MAX_CONCURRENT_DOWNLOADS_LIMIT: u8 = 5;
 pub const DISCOVER_UPSTREAM_TIMEOUT_SECS: u64 = 8;
+pub const DISCOVER_RELATED_TIMEOUT_SECS: u64 = 5;
 pub const DISCOVER_CACHE_TTL_SECS: u64 = 6 * 3600;
-pub const DISCOVER_RADAR_MAX_ARTISTS: usize = 12;
-pub const DISCOVER_RADAR_SPACING_MS: u64 = 180;
-pub const DISCOVER_RADAR_WINDOW_DAYS: i64 = 60;
+pub const DISCOVER_RADAR_MAX_ARTISTS: usize = 18;
+pub const DISCOVER_RADAR_MAX_RELEASES_PER_ARTIST: usize = 3;
+pub const DISCOVER_RADAR_MAX_RELATED_SEEDS: usize = 3;
+pub const DISCOVER_RADAR_MAX_RELATED_ARTISTS: usize = 6;
+pub const DISCOVER_RADAR_SPACING_MS: u64 = 150;
+pub const DISCOVER_RADAR_WINDOW_DAYS: i64 = 365;
+pub const DISCOVER_MAX_DISMISSED_IDS: usize = 500;
+pub const DISCOVER_PLAYLIST_PAGES: u32 = 4;
 pub const RSGAIN_TIMEOUT_SECS: u64 = 15;
 pub const WATCHLIST_FILENAME: &str = "watchlist.json";
 pub const WATCHLIST_MAX_SEEN_IDS: usize = 2000;
 pub const WATCHLIST_MAX_ENQUEUE_PER_RUN: usize = 20;
 pub const WATCHLIST_POLL_INTERVAL_SECS: u64 = 30 * 60;
 pub const ALLOWED_DISCOVER_COUNTRIES: &[&str] = &["ar", "us", "es", "mx", "co", "cl", "br", "gb"];
+pub const ALLOWED_PLAYLIST_CATEGORIES: &[&str] = &[
+    "all",
+    "argentina",
+    "latino",
+    "rock",
+    "urbano",
+    "pop",
+    "electronica",
+    "chill",
+];
 pub const MAX_REQUEST_BODY_BYTES: usize = 1024 * 1024; // 1 MB
 pub const MAX_IMAGE_BYTES: usize = 50 * 1024 * 1024; // 50 MB
 pub const MAX_OG_HTML_BYTES: usize = 2 * 1024 * 1024; // 2 MB

@@ -84,6 +84,8 @@ pub struct ServerConfig {
     pub followed_artists: Vec<String>,
     #[serde(default)]
     pub muted_artists: Vec<String>,
+    #[serde(default)]
+    pub dismissed_discover_ids: Vec<String>,
     #[serde(default = "default_max_concurrent_downloads")]
     pub max_concurrent_downloads: u8,
     #[serde(default)]
@@ -109,6 +111,7 @@ impl Default for ServerConfig {
             discover_country: default_discover_country(),
             followed_artists: Vec::new(),
             muted_artists: Vec::new(),
+            dismissed_discover_ids: Vec::new(),
             max_concurrent_downloads: default_max_concurrent_downloads(),
             rate_limit: None,
             organize_by_artist_album: false,
@@ -134,6 +137,7 @@ pub struct ServerConfigView {
     pub discover_country: String,
     pub followed_artists: Vec<String>,
     pub muted_artists: Vec<String>,
+    pub dismissed_discover_ids: Vec<String>,
     pub max_concurrent_downloads: u8,
     pub rate_limit: Option<String>,
     pub organize_by_artist_album: bool,

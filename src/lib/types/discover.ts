@@ -2,6 +2,18 @@ export type DiscoverCountryCode = "ar" | "us" | "es" | "mx" | "co" | "cl" | "br"
 
 export type DiscoverArtistAction = "follow" | "unfollow" | "mute" | "unmute";
 
+export type DiscoverDismissAction = "dismiss" | "undismiss" | "clear";
+
+export type DiscoverPlaylistCategory =
+  | "all"
+  | "argentina"
+  | "latino"
+  | "rock"
+  | "urbano"
+  | "pop"
+  | "electronica"
+  | "chill";
+
 export interface DiscoverTrack {
   id: string;
   title: string;
@@ -38,6 +50,7 @@ export interface DiscoverPlaylist {
   thumbnail: string | null;
   track_count: number;
   source: string;
+  in_library?: boolean;
 }
 
 export interface RadarRelease {
@@ -52,6 +65,8 @@ export interface RadarRelease {
   download_url: string;
   in_library: boolean;
   from_followed: boolean;
+  is_related_artist?: boolean;
+  related_to?: string | null;
 }
 
 export interface ArtistPreferencesView {
@@ -72,6 +87,9 @@ export interface DiscoverFeed {
   radar_releases: RadarRelease[];
   artists: ArtistPreferencesView;
   warnings: string[];
+  dismissed_ids: string[];
+  playlist_page: number;
+  playlist_category: string;
 }
 
 export interface HygieneArtifact {

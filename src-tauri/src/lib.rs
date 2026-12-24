@@ -214,6 +214,7 @@ pub fn run() {
             commands::get_discover_feed,
             commands::get_discover_playlist,
             commands::update_discover_artists,
+            commands::update_discover_dismiss,
             commands::list_watchlist,
             commands::add_watchlist_item,
             commands::remove_watchlist_item,
@@ -236,6 +237,7 @@ pub fn run() {
             commands::remote_get_discover_feed,
             commands::remote_get_discover_playlist,
             commands::remote_update_discover_artists,
+            commands::remote_update_discover_dismiss,
             commands::check_latest_release,
         ])
         .run(tauri::generate_context!())

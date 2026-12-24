@@ -10,8 +10,8 @@ use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{
-    MAX_CONCURRENT_DOWNLOADS_LIMIT, MIN_CONCURRENT_DOWNLOADS, SERVER_CONFIG_FILENAME, SERVER_PORT,
-    SERVER_TOKEN_FILENAME,
+    DISCOVER_MAX_DISMISSED_IDS, MAX_CONCURRENT_DOWNLOADS_LIMIT, MIN_CONCURRENT_DOWNLOADS,
+    SERVER_CONFIG_FILENAME, SERVER_PORT, SERVER_TOKEN_FILENAME,
 };
 use crate::error::{AppError, AppResult};
 use crate::models::{
@@ -124,6 +124,7 @@ impl AppState {
         {
             server_config.discover_country = "ar".to_string();
         }
+        normalize_dismissed_ids(&mut server_config.dismissed_discover_ids);
         let initial_permits = usize::from(server_config.max_concurrent_downloads);
 
         Self {
@@ -419,6 +420,7 @@ impl AppState {
             discover_country: cfg.discover_country,
             followed_artists: cfg.followed_artists,
             muted_artists: cfg.muted_artists,
+            dismissed_discover_ids: cfg.dismissed_discover_ids,
             max_concurrent_downloads: cfg
                 .max_concurrent_downloads
                 .clamp(MIN_CONCURRENT_DOWNLOADS, MAX_CONCURRENT_DOWNLOADS_LIMIT),
@@ -640,6 +642,93 @@ impl AppState {
 
         Ok((followed, muted))
     }
+
+    /// Updates `dismissed_discover_ids` (`"dismiss"`, `"undismiss"`, `"clear"`),
+    /// persists `server_config.json` atomically (`0o600`), and invalidates Discover caches.
+    pub fn update_discover_dismiss(&self, action: &str, item_id: &str) -> AppResult<Vec<String>> {
+        let clean_id = sanitize_discover_item_id(item_id);
+        let mut next = self.server_config();
+
+        match action.trim().to_ascii_lowercase().as_str() {
+            "dismiss" => {
+                if clean_id.is_empty() {
+                    return Err(AppError::InvalidInput(
+                        "El identificador del elemento a ocultar está vacío".to_string(),
+                    ));
+                }
+                let norm = clean_id.to_ascii_lowercase();
+                next.dismissed_discover_ids
+                    .retain(|id| id.to_ascii_lowercase() != norm);
+                next.dismissed_discover_ids.push(clean_id);
+                if next.dismissed_discover_ids.len() > DISCOVER_MAX_DISMISSED_IDS {
+                    let excess = next.dismissed_discover_ids.len() - DISCOVER_MAX_DISMISSED_IDS;
+                    next.dismissed_discover_ids.drain(0..excess);
+                }
+            }
+            "undismiss" => {
+                if clean_id.is_empty() {
+                    return Err(AppError::InvalidInput(
+                        "El identificador del elemento a restaurar está vacío".to_string(),
+                    ));
+                }
+                let norm = clean_id.to_ascii_lowercase();
+                next.dismissed_discover_ids
+                    .retain(|id| id.to_ascii_lowercase() != norm);
+            }
+            "clear" => {
+                next.dismissed_discover_ids.clear();
+            }
+            other => {
+                return Err(AppError::InvalidInput(format!(
+                    "Acción de ocultado no soportada: {other}"
+                )));
+            }
+        }
+
+        if let Some(dir) = self.app_data_dir.as_deref() {
+            persist_server_config(dir, &next)
+                .map_err(|e| AppError::Io(format!("Error guardando server_config.json: {e}")))?;
+        }
+
+        let dismissed = next.dismissed_discover_ids.clone();
+        if let Ok(mut guard) = self.server_config.lock() {
+            *guard = next;
+        }
+
+        crate::services::discover::invalidate_discover_cache(self.app_data_dir.as_deref());
+
+        Ok(dismissed)
+    }
+}
+
+fn sanitize_discover_item_id(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(160)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+fn normalize_dismissed_ids(ids: &mut Vec<String>) {
+    let mut normalized: Vec<String> = Vec::with_capacity(ids.len().min(DISCOVER_MAX_DISMISSED_IDS));
+    for raw in ids.drain(..) {
+        let clean = sanitize_discover_item_id(&raw);
+        if clean.is_empty() {
+            continue;
+        }
+        let norm = clean.to_ascii_lowercase();
+        normalized.retain(|existing| existing.to_ascii_lowercase() != norm);
+        normalized.push(clean);
+    }
+    if normalized.len() > DISCOVER_MAX_DISMISSED_IDS {
+        let excess = normalized.len() - DISCOVER_MAX_DISMISSED_IDS;
+        normalized.drain(0..excess);
+    }
+    *ids = normalized;
 }
 
 fn env_non_empty(key: &str) -> Option<String> {
@@ -997,6 +1086,7 @@ mod tests {
         assert_eq!(cfg.discover_country, "ar");
         assert!(cfg.followed_artists.is_empty());
         assert!(cfg.muted_artists.is_empty());
+        assert!(cfg.dismissed_discover_ids.is_empty());
         assert_eq!(cfg.max_concurrent_downloads, 3);
         assert_eq!(cfg.rate_limit, None);
         assert!(!cfg.organize_by_artist_album);
@@ -1047,6 +1137,82 @@ mod tests {
             .update_artist_lists("unmute", "Charly García")
             .unwrap();
         assert!(muted.is_empty());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn discover_dismiss_persists_bounds_to_500_and_invalidates_cache() {
+        let tmp =
+            std::env::temp_dir().join(format!("snapstream_dismiss_test_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let cache_file = tmp.join("discover_cache_ar_all_p0.json");
+        std::fs::write(&cache_file, b"{}").unwrap();
+
+        let state = AppState::new(Some(tmp.clone()), None);
+        let list = state
+            .update_discover_dismiss("dismiss", "  album_123  ")
+            .unwrap();
+        assert_eq!(list, vec!["album_123".to_string()]);
+        assert!(
+            !cache_file.exists(),
+            "dismiss must invalidate discover cache files"
+        );
+        assert_eq!(
+            state.server_config_view().dismissed_discover_ids,
+            vec!["album_123".to_string()]
+        );
+
+        // Deduplicates case-insensitively and preserves atomic 0o600 permissions
+        let list = state
+            .update_discover_dismiss("dismiss", "ALBUM_123")
+            .unwrap();
+        assert_eq!(list, vec!["ALBUM_123".to_string()]);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let cfg_mode = std::fs::metadata(tmp.join(SERVER_CONFIG_FILENAME))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(cfg_mode, 0o600);
+        }
+
+        // Reloads from disk
+        let reloaded = AppState::new(Some(tmp.clone()), None);
+        assert_eq!(
+            reloaded.server_config_view().dismissed_discover_ids,
+            vec!["ALBUM_123".to_string()]
+        );
+
+        // Undismiss removes entry
+        let list = state
+            .update_discover_dismiss("undismiss", "album_123")
+            .unwrap();
+        assert!(list.is_empty());
+
+        // Rejects empty ID on dismiss/undismiss and unsupported action
+        assert!(state.update_discover_dismiss("dismiss", "   ").is_err());
+        assert!(state.update_discover_dismiss("undismiss", "").is_err());
+        assert!(state.update_discover_dismiss("bogus", "id_1").is_err());
+
+        // Caps at 500 entries (evicting oldest)
+        for i in 0..515 {
+            state
+                .update_discover_dismiss("dismiss", &format!("item_{i}"))
+                .unwrap();
+        }
+        let capped = state.server_config_view().dismissed_discover_ids;
+        assert_eq!(capped.len(), DISCOVER_MAX_DISMISSED_IDS);
+        assert_eq!(capped.first().map(String::as_str), Some("item_15"));
+        assert_eq!(capped.last().map(String::as_str), Some("item_514"));
+
+        // Clear removes all
+        let cleared = state.update_discover_dismiss("clear", "").unwrap();
+        assert!(cleared.is_empty());
+        assert!(state.server_config_view().dismissed_discover_ids.is_empty());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

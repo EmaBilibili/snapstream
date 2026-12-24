@@ -299,6 +299,8 @@ pub async fn remote_get_discover_feed(
     token: Option<&str>,
     country: Option<&str>,
     force_refresh: bool,
+    playlist_page: Option<u32>,
+    playlist_category: Option<&str>,
 ) -> AppResult<DiscoverFeed> {
     let mut target = resolve_remote_url(pc_ip, "api/discover")?;
     {
@@ -308,6 +310,12 @@ pub async fn remote_get_discover_feed(
         }
         if force_refresh {
             pairs.append_pair("refresh", "1");
+        }
+        if let Some(page) = playlist_page {
+            pairs.append_pair("playlist_page", &page.to_string());
+        }
+        if let Some(cat) = playlist_category.map(str::trim).filter(|s| !s.is_empty()) {
+            pairs.append_pair("playlist_category", cat);
         }
     }
 
@@ -395,6 +403,48 @@ pub async fn remote_update_discover_artists(
     resp.json::<ArtistPreferencesView>()
         .await
         .map_err(|e| AppError::Network(format!("Respuesta de artistas remota no válida: {e}")))
+}
+
+pub async fn remote_update_discover_dismiss(
+    client: &reqwest::Client,
+    pc_ip: &str,
+    token: Option<&str>,
+    action: &str,
+    item_id: &str,
+) -> AppResult<Vec<String>> {
+    let target = resolve_remote_url(pc_ip, "api/discover/dismiss")?;
+    let resp = with_auth(
+        client
+            .post(target)
+            .timeout(Duration::from_secs(REMOTE_REQUEST_TIMEOUT_SECS))
+            .json(&serde_json::json!({ "action": action, "item_id": item_id })),
+        token,
+    )
+    .send()
+    .await
+    .map_err(|e| {
+        AppError::Network(format!(
+            "Error actualizando elementos ocultos en la PC: {e}"
+        ))
+    })?;
+
+    if !resp.status().is_success() {
+        return Err(handle_error_response(resp).await);
+    }
+
+    #[derive(serde::Deserialize)]
+    struct DismissResponse {
+        dismissed_ids: Vec<String>,
+    }
+
+    resp.json::<DismissResponse>()
+        .await
+        .map(|r| r.dismissed_ids)
+        .map_err(|e| {
+            AppError::Network(format!(
+                "Respuesta de elementos ocultos remota no válida: {e}"
+            ))
+        })
 }
 
 #[cfg(test)]

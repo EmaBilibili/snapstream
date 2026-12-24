@@ -39,6 +39,8 @@ pub struct DiscoverPlaylist {
     pub thumbnail: Option<String>,
     pub track_count: u32,
     pub source: String,
+    #[serde(default)]
+    pub in_library: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -54,6 +56,10 @@ pub struct RadarRelease {
     pub download_url: String,
     pub in_library: bool,
     pub from_followed: bool,
+    #[serde(default)]
+    pub is_related_artist: bool,
+    #[serde(default)]
+    pub related_to: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -61,6 +67,10 @@ pub struct ArtistPreferencesView {
     pub followed_artists: Vec<String>,
     pub muted_artists: Vec<String>,
     pub detected_artists: Vec<String>,
+}
+
+fn default_playlist_category() -> String {
+    "all".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -75,6 +85,12 @@ pub struct DiscoverFeed {
     pub famous_playlists: Vec<DiscoverPlaylist>,
     pub radar_releases: Vec<RadarRelease>,
     pub artists: ArtistPreferencesView,
+    #[serde(default)]
+    pub dismissed_ids: Vec<String>,
+    #[serde(default)]
+    pub playlist_page: u32,
+    #[serde(default = "default_playlist_category")]
+    pub playlist_category: String,
     pub warnings: Vec<String>,
 }
 

@@ -159,6 +159,14 @@
       discover.markDownloadedByUrl(url);
     });
 
+    media.setOnPlaylistDispatched(() => {
+      void discover.dismissActiveContext();
+    });
+
+    media.setOnContextCleared(() => {
+      discover.clearDiscoverContext();
+    });
+
     const handleAndroidShareEvent = (e: Event) => {
       const detail = e instanceof CustomEvent ? (e.detail as unknown) : null;
       const parsed = parseAndroidShareInput(detail);

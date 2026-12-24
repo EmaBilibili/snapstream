@@ -438,7 +438,18 @@ pub async fn handle_request(
             let country = extract_query_param(query.as_deref(), "country");
             let force_refresh = extract_query_param(query.as_deref(), "refresh")
                 .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true"));
-            match discover::get_discover_feed(&state, country, force_refresh).await {
+            let playlist_page = extract_query_param(query.as_deref(), "playlist_page")
+                .and_then(|v| v.trim().parse::<u32>().ok());
+            let playlist_category = extract_query_param(query.as_deref(), "playlist_category");
+            match discover::get_discover_feed(
+                &state,
+                country,
+                force_refresh,
+                playlist_page,
+                playlist_category,
+            )
+            .await
+            {
                 Ok(feed) => build_json_response(StatusCode::OK, &feed, cors_ref),
                 Err(e) => build_error_response(e, cors_ref),
             }
@@ -490,6 +501,39 @@ pub async fn handle_request(
             match discover::update_discover_artists(&state, &payload.action, &payload.artist).await
             {
                 Ok(view) => build_json_response(StatusCode::OK, &view, cors_ref),
+                Err(e) => build_error_response(e, cors_ref),
+            }
+        }
+        (Method::POST, "/api/discover/dismiss") => {
+            let body_bytes = match read_body_limited(req.into_body()).await {
+                Ok(b) => b,
+                Err(e) => {
+                    return build_json_response(StatusCode::PAYLOAD_TOO_LARGE, &e, cors_ref);
+                }
+            };
+            #[derive(serde::Deserialize)]
+            struct DismissActionPayload {
+                action: String,
+                #[serde(default)]
+                item_id: String,
+            }
+            let payload: DismissActionPayload = match serde_json::from_slice(&body_bytes) {
+                Ok(p) => p,
+                Err(_) => {
+                    return build_error_response(
+                        AppError::InvalidInput(
+                            "JSON no válido en /api/discover/dismiss".to_string(),
+                        ),
+                        cors_ref,
+                    );
+                }
+            };
+            match state.update_discover_dismiss(&payload.action, &payload.item_id) {
+                Ok(dismissed_ids) => build_json_response(
+                    StatusCode::OK,
+                    &serde_json::json!({ "dismissed_ids": dismissed_ids }),
+                    cors_ref,
+                ),
                 Err(e) => build_error_response(e, cors_ref),
             }
         }

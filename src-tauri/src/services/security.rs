@@ -1,7 +1,9 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use url::{Host, Url};
 
-use crate::config::{ALLOWED_AUDIO_FORMATS, ALLOWED_DISCOVER_COUNTRIES};
+use crate::config::{
+    ALLOWED_AUDIO_FORMATS, ALLOWED_DISCOVER_COUNTRIES, ALLOWED_PLAYLIST_CATEGORIES,
+};
 use crate::error::{AppError, AppResult};
 
 /// Normalizes social/media URLs safely using `url::Url`.
@@ -355,6 +357,19 @@ pub fn validate_discover_country(raw: &str) -> AppResult<String> {
     }
 }
 
+/// Validates a Discover playlist category against the strict allowlist
+/// (`all`, `argentina`, `latino`, `rock`, `urbano`, `pop`, `electronica`, `chill`).
+pub fn validate_playlist_category(raw: &str) -> AppResult<String> {
+    let lower = raw.trim().to_ascii_lowercase();
+    if ALLOWED_PLAYLIST_CATEGORIES.contains(&lower.as_str()) {
+        Ok(lower)
+    } else {
+        Err(AppError::InvalidInput(format!(
+            "Categoría de playlists no soportada: {raw}"
+        )))
+    }
+}
+
 /// Validates a Deezer numeric resource ID (strictly ASCII digits, 1..=24 chars).
 pub fn validate_numeric_id(raw: &str, label: &str) -> AppResult<String> {
     let trimmed = raw.trim();
@@ -524,5 +539,36 @@ mod tests {
         assert!(validate_numeric_id("abc123", "playlist").is_err());
         assert!(validate_numeric_id("123/../../etc", "playlist").is_err());
         assert!(validate_numeric_id("", "playlist").is_err());
+    }
+
+    #[test]
+    fn validates_playlist_category_allowlist_and_blocks_traversal() {
+        for cat in [
+            "all",
+            "ARGENTINA",
+            " latino ",
+            "Rock",
+            "urbano",
+            "pop",
+            "electronica",
+            "chill",
+        ] {
+            let normalized = validate_playlist_category(cat).unwrap();
+            assert_eq!(normalized, cat.trim().to_ascii_lowercase());
+        }
+
+        for bad in [
+            "",
+            "../etc/passwd",
+            "all/../../x",
+            "rock;id",
+            "metal",
+            "all\0",
+        ] {
+            assert!(
+                validate_playlist_category(bad).is_err(),
+                "expected error for invalid category: {bad:?}"
+            );
+        }
     }
 }

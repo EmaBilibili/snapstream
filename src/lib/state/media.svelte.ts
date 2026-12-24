@@ -105,6 +105,16 @@ class MediaStore {
   private inspectSeq = 0;
   private searchSeq = 0;
   private librarySeq = 0;
+  private onPlaylistDispatchedCallback: (() => void) | null = null;
+  private onContextClearedCallback: (() => void) | null = null;
+
+  setOnPlaylistDispatched(cb: () => void): void {
+    this.onPlaylistDispatchedCallback = cb;
+  }
+
+  setOnContextCleared(cb: () => void): void {
+    this.onContextClearedCallback = cb;
+  }
 
   // Derived helpers
   isSingleInLibrary = $derived.by(() => {
@@ -266,9 +276,17 @@ class MediaStore {
     this.selectedTrackKeys = [];
     this.existingMap = {};
     this.resetCustomMetadata(null);
+    this.onContextClearedCallback?.();
   }
 
-  loadExternalPlaylist(metadata: MediaMetadata, sourceUrl = ""): void {
+  loadExternalPlaylist(
+    metadata: MediaMetadata,
+    sourceUrl = "",
+    options?: { preserveDiscoverContext?: boolean }
+  ): void {
+    if (!options?.preserveDiscoverContext) {
+      this.onContextClearedCallback?.();
+    }
     this.inspectSeq += 1;
     this.librarySeq += 1;
     this.urlInput = sourceUrl || metadata.title;
@@ -331,8 +349,11 @@ class MediaStore {
 
   async inspectUrl(
     overrideUrl?: string,
-    options?: { openDrawer?: boolean }
+    options?: { openDrawer?: boolean; preserveDiscoverContext?: boolean }
   ): Promise<"inspected" | "redirect-search" | "empty" | "error"> {
+    if (!options?.preserveDiscoverContext) {
+      this.onContextClearedCallback?.();
+    }
     if (overrideUrl !== undefined) {
       this.urlInput = overrideUrl;
     }
@@ -564,20 +585,20 @@ class MediaStore {
   async dispatchPlaylistBatch(
     onNeedsRemoteConfig: () => void,
     explicitEntries?: PlaylistEntry[]
-  ): Promise<void> {
-    if (this.isBatchDispatching || !this.currentPreview) return;
+  ): Promise<boolean> {
+    if (this.isBatchDispatching || !this.currentPreview) return false;
 
     if (settings.downloadTarget === "remote" && !settings.hasRemoteConfig) {
       onNeedsRemoteConfig();
       toast.warning("Configura la IP o dominio de tu PC remota primero");
-      return;
+      return false;
     }
 
     const allEntries = this.currentPreview.entries;
     const chosenEntries = explicitEntries ?? this.selectedPlaylistEntries;
     if (chosenEntries.length === 0) {
       toast.warning("Selecciona al menos una pista para descargar");
-      return;
+      return false;
     }
 
     const isCustomSubset = chosenEntries.length < allEntries.length;
@@ -592,7 +613,8 @@ class MediaStore {
 
     if (toDownload.length === 0) {
       toast.success(`Todas las ${allEntries.length} pistas ya están en tu biblioteca`);
-      return;
+      this.onPlaylistDispatchedCallback?.();
+      return true;
     }
 
     this.isBatchDispatching = true;
@@ -614,6 +636,7 @@ class MediaStore {
       toast.info(`Encolando ${toDownload.length} pistas seleccionadas…`);
     }
 
+    let dispatched = false;
     try {
       const result = await downloads.enqueuePlaylist(toDownload, {
         mode,
@@ -625,6 +648,11 @@ class MediaStore {
         },
         shouldCancel: () => this.cancelBatchFlag
       });
+
+      if (result.sent > 0) {
+        dispatched = true;
+        this.onPlaylistDispatchedCallback?.();
+      }
 
       if (result.cancelled) {
         if (this.cancelBatchFlag) {
@@ -643,6 +671,7 @@ class MediaStore {
       this.isBatchDispatching = false;
       this.cancelBatchFlag = false;
     }
+    return dispatched;
   }
 
   async downloadSearchItem(

@@ -6,34 +6,46 @@ import {
   remoteGetDiscoverFeed,
   remoteGetDiscoverPlaylist,
   remoteUpdateDiscoverArtists,
+  remoteUpdateDiscoverDismiss,
   removeWatchlistItem,
   saveServerConfig,
   syncWatchlistItem,
   toggleWatchlistItem,
-  updateDiscoverArtists
+  updateDiscoverArtists,
+  updateDiscoverDismiss
 } from "$lib/ipc/client";
 import type {
   DiscoverArtistAction,
   DiscoverCountryCode,
+  DiscoverDismissAction,
   DiscoverFeed,
   DiscoverPlaylist,
+  DiscoverPlaylistCategory,
   MediaMetadata,
   WatchlistItem
 } from "$lib/types";
 import { extractErrorMessage } from "$lib/utils/format";
-import { readStorage, writeStorage } from "$lib/utils/storage";
+import { readStorage, readStorageJson, writeStorage, writeStorageJson } from "$lib/utils/storage";
 import { downloads } from "./downloads.svelte";
 import { media } from "./media.svelte";
 import { settings } from "./settings.svelte";
 import { toast } from "./toast.svelte";
 
 const COUNTRY_KEY = "snapstream_discover_country_v1";
+const HIDDEN_PLAYLISTS_KEY = "snapstream_discover_hidden_playlists_v1";
+
+export const DISCOVER_PLAYLIST_PAGE_COUNT = 4;
 
 export type DiscoverSubTab = "radar" | "trends" | "playlists" | "watchlist";
 
 export interface DiscoverCountryOption {
   code: DiscoverCountryCode;
   name: string;
+  label: string;
+}
+
+export interface DiscoverPlaylistCategoryOption {
+  id: DiscoverPlaylistCategory;
   label: string;
 }
 
@@ -48,16 +60,44 @@ export const DISCOVER_COUNTRIES: readonly DiscoverCountryOption[] = [
   { code: "gb", name: "Reino Unido", label: "Reino Unido (GB)" }
 ] as const;
 
+export const DISCOVER_PLAYLIST_CATEGORIES: readonly DiscoverPlaylistCategoryOption[] = [
+  { id: "all", label: "Todas" },
+  { id: "argentina", label: "Argentina" },
+  { id: "latino", label: "Latino" },
+  { id: "rock", label: "Rock" },
+  { id: "urbano", label: "Urbano / Trap" },
+  { id: "pop", label: "Pop" },
+  { id: "electronica", label: "Electrónica" },
+  { id: "chill", label: "Chill / Indie" }
+] as const;
+
 const VALID_COUNTRIES: ReadonlySet<string> = new Set(DISCOVER_COUNTRIES.map((c) => c.code));
+const VALID_PLAYLIST_CATEGORIES: ReadonlySet<string> = new Set(
+  DISCOVER_PLAYLIST_CATEGORIES.map((c) => c.id)
+);
 
 function isCountryCode(value: string | null | undefined): value is DiscoverCountryCode {
   return Boolean(value && VALID_COUNTRIES.has(value.toLowerCase()));
+}
+
+function isPlaylistCategory(value: string | null | undefined): value is DiscoverPlaylistCategory {
+  return Boolean(value && VALID_PLAYLIST_CATEGORIES.has(value.toLowerCase()));
+}
+
+function normalizeItemId(value: string): string {
+  return value.trim().toLowerCase();
 }
 
 function readInitialCountry(): DiscoverCountryCode {
   const saved = readStorage(COUNTRY_KEY);
   if (isCountryCode(saved)) return saved.toLowerCase() as DiscoverCountryCode;
   return "ar";
+}
+
+function readInitialHiddenPlaylists(): string[] {
+  const raw = readStorageJson<unknown[]>(HIDDEN_PLAYLISTS_KEY, []);
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((v): v is string => typeof v === "string" && v.trim().length > 0);
 }
 
 function isAndroidDevice(): boolean {
@@ -75,6 +115,17 @@ class DiscoverStore {
   openingPlaylistId = $state<string | null>(null);
   isUpdatingArtist = $state(false);
 
+  // Smart Radar & Dismissed Memory
+  radarOnlyNew = $state(true);
+  dismissedIds = $state<string[]>([]);
+  hiddenPlaylistIds = $state<string[]>(readInitialHiddenPlaylists());
+  isUpdatingDismiss = $state(false);
+  discoverContextItemId = $state<string | null>(null);
+
+  // Rotating, Category-Filtered Famous Playlists
+  playlistCategory = $state<DiscoverPlaylistCategory>("all");
+  playlistPage = $state<number>(0);
+
   watchlist = $state<WatchlistItem[]>([]);
   isLoadingWatchlist = $state(false);
   watchlistError = $state("");
@@ -84,19 +135,61 @@ class DiscoverStore {
   removingWatchlistIds = $state<string[]>([]);
 
   private feedSeq = 0;
+  private dismissSeq = 0;
   private initialized = false;
 
   selectedCountryOption = $derived(
     DISCOVER_COUNTRIES.find((c) => c.code === this.country) ?? DISCOVER_COUNTRIES[0]
   );
 
+  selectedPlaylistCategoryOption = $derived(
+    DISCOVER_PLAYLIST_CATEGORIES.find((c) => c.id === this.playlistCategory) ??
+      DISCOVER_PLAYLIST_CATEGORIES[0]
+  );
+
+  private dismissedKeySet = $derived(new Set(this.dismissedIds.map(normalizeItemId)));
+  private hiddenPlaylistKeySet = $derived(new Set(this.hiddenPlaylistIds.map(normalizeItemId)));
+
+  dismissedCount = $derived(this.dismissedIds.length);
+
+  isDismissed(itemId: string): boolean {
+    const key = normalizeItemId(itemId);
+    return Boolean(key && this.dismissedKeySet.has(key));
+  }
+
+  isPlaylistHidden(playlistId: string): boolean {
+    const key = normalizeItemId(playlistId);
+    return Boolean(key && this.hiddenPlaylistKeySet.has(key));
+  }
+
   newRadarCount = $derived.by(() => {
     if (!this.feed) return 0;
     let count = 0;
     for (const rel of this.feed.radar_releases) {
-      if (!rel.in_library) count += 1;
+      if (!rel.in_library && !this.isDismissed(rel.id)) count += 1;
     }
     return count;
+  });
+
+  visibleRadarReleases = $derived.by(() => {
+    if (!this.feed) return [];
+    if (!this.radarOnlyNew) return this.feed.radar_releases;
+    return this.feed.radar_releases.filter((rel) => !rel.in_library && !this.isDismissed(rel.id));
+  });
+
+  hiddenRadarCount = $derived.by(() => {
+    if (!this.feed) return 0;
+    return Math.max(0, this.feed.radar_releases.length - this.visibleRadarReleases.length);
+  });
+
+  visibleFamousPlaylists = $derived.by(() => {
+    if (!this.feed) return [];
+    return this.feed.famous_playlists.filter((pl) => !this.isPlaylistHidden(pl.id));
+  });
+
+  hiddenPlaylistsCount = $derived.by(() => {
+    if (!this.feed) return 0;
+    return Math.max(0, this.feed.famous_playlists.length - this.visibleFamousPlaylists.length);
   });
 
   isWatchlistSyncing(id: string): boolean {
@@ -124,6 +217,12 @@ class DiscoverStore {
     const serverCountry = settings.serverConfig?.discover_country;
     if (!savedLocal && isCountryCode(serverCountry)) {
       this.country = serverCountry.toLowerCase() as DiscoverCountryCode;
+    }
+    if (
+      this.dismissedIds.length === 0 &&
+      Array.isArray(settings.serverConfig?.dismissed_discover_ids)
+    ) {
+      this.dismissedIds = [...settings.serverConfig.dismissed_discover_ids];
     }
 
     await Promise.allSettled([
@@ -158,7 +257,9 @@ class DiscoverStore {
             data = await remoteGetDiscoverFeed(host, {
               token,
               country: this.country,
-              forceRefresh
+              forceRefresh,
+              playlistPage: this.playlistPage,
+              playlistCategory: this.playlistCategory
             });
             usedRemote = true;
           }
@@ -172,7 +273,9 @@ class DiscoverStore {
       if (!data) {
         data = await getDiscoverFeed({
           country: this.country,
-          forceRefresh
+          forceRefresh,
+          playlistPage: this.playlistPage,
+          playlistCategory: this.playlistCategory
         });
         usedRemote = false;
       }
@@ -180,6 +283,21 @@ class DiscoverStore {
       if (reqId !== this.feedSeq) return;
       this.feed = data;
       this.usingRemoteFeed = usedRemote;
+      if (Array.isArray(data.dismissed_ids)) {
+        this.dismissedIds = data.dismissed_ids;
+        if (settings.serverConfig) {
+          settings.serverConfig = {
+            ...settings.serverConfig,
+            dismissed_discover_ids: data.dismissed_ids
+          };
+        }
+      }
+      if (typeof data.playlist_page === "number" && Number.isFinite(data.playlist_page)) {
+        this.playlistPage = ((Math.floor(data.playlist_page) % DISCOVER_PLAYLIST_PAGE_COUNT) + DISCOVER_PLAYLIST_PAGE_COUNT) % DISCOVER_PLAYLIST_PAGE_COUNT;
+      }
+      if (isPlaylistCategory(data.playlist_category)) {
+        this.playlistCategory = data.playlist_category.toLowerCase() as DiscoverPlaylistCategory;
+      }
       if (forceRefresh && !silent) {
         toast.success("Descubrir actualizado");
       }
@@ -216,6 +334,219 @@ class DiscoverStore {
     }
 
     await this.loadFeed(false);
+  }
+
+  async setPlaylistCategory(next: DiscoverPlaylistCategory): Promise<void> {
+    if (!isPlaylistCategory(next)) return;
+    if (next === this.playlistCategory && this.playlistPage === 0 && this.feed) return;
+    this.playlistCategory = next;
+    this.playlistPage = 0;
+    await this.loadFeed(false, true);
+  }
+
+  async nextPlaylistPage(forceRefresh = false): Promise<void> {
+    this.playlistPage = (this.playlistPage + 1) % DISCOVER_PLAYLIST_PAGE_COUNT;
+    await this.loadFeed(forceRefresh, true);
+    if (!this.feedError) {
+      toast.info(
+        `Playlists (${this.selectedPlaylistCategoryOption.label}): Tanda ${this.playlistPage + 1}/${DISCOVER_PLAYLIST_PAGE_COUNT}`
+      );
+    }
+  }
+
+  setDiscoverContext(itemId: string | null): void {
+    const clean = itemId?.trim();
+    this.discoverContextItemId = clean || null;
+  }
+
+  clearDiscoverContext(): void {
+    this.discoverContextItemId = null;
+  }
+
+  async dismissActiveContext(): Promise<void> {
+    const ctxId = this.discoverContextItemId;
+    if (!ctxId) return;
+    this.discoverContextItemId = null;
+    await this.dismissItem(ctxId, { silent: true });
+  }
+
+  private saveHiddenPlaylists(): void {
+    writeStorageJson(HIDDEN_PLAYLISTS_KEY, this.hiddenPlaylistIds);
+  }
+
+  private syncDismissedState(nextIds: string[]): void {
+    this.dismissedIds = nextIds;
+    if (this.feed) {
+      this.feed = {
+        ...this.feed,
+        dismissed_ids: nextIds
+      };
+    }
+    if (settings.serverConfig) {
+      settings.serverConfig = {
+        ...settings.serverConfig,
+        dismissed_discover_ids: nextIds
+      };
+    }
+  }
+
+  private patchFeedInLibraryByIds(targetKeys: ReadonlySet<string>, inLibrary: boolean): void {
+    if (!this.feed || targetKeys.size === 0) return;
+    this.feed = {
+      ...this.feed,
+      radar_releases: this.feed.radar_releases.map((r) =>
+        targetKeys.has(normalizeItemId(r.id)) ? { ...r, in_library: inLibrary } : r
+      ),
+      country_albums: this.feed.country_albums.map((a) =>
+        targetKeys.has(normalizeItemId(a.id)) ? { ...a, in_library: inLibrary } : a
+      ),
+      global_albums: this.feed.global_albums.map((a) =>
+        targetKeys.has(normalizeItemId(a.id)) ? { ...a, in_library: inLibrary } : a
+      ),
+      country_songs: this.feed.country_songs.map((t) =>
+        targetKeys.has(normalizeItemId(t.id)) ? { ...t, in_library: inLibrary } : t
+      ),
+      global_songs: this.feed.global_songs.map((t) =>
+        targetKeys.has(normalizeItemId(t.id)) ? { ...t, in_library: inLibrary } : t
+      ),
+      famous_playlists: this.feed.famous_playlists.map((p) =>
+        targetKeys.has(normalizeItemId(p.id)) ? { ...p, in_library: inLibrary } : p
+      )
+    };
+  }
+
+  private async sendDismissAction(action: DiscoverDismissAction, itemId: string): Promise<string[]> {
+    if ((this.usingRemoteFeed || this.shouldTryRemote()) && settings.hasRemoteConfig) {
+      try {
+        const host = await settings.resolveActiveRemoteHost();
+        if (host) {
+          const token = settings.remoteToken.trim() || undefined;
+          return await remoteUpdateDiscoverDismiss(host, action, itemId, token);
+        }
+      } catch {
+        // Fallback to local IPC if remote PC is unreachable
+      }
+    }
+    return await updateDiscoverDismiss(action, itemId);
+  }
+
+  async dismissItem(
+    itemId: string,
+    options?: { silent?: boolean; hidePlaylist?: boolean; label?: string }
+  ): Promise<boolean> {
+    const trimmed = itemId.trim();
+    if (!trimmed) return false;
+    const key = normalizeItemId(trimmed);
+
+    // Optimistic local update for instant UI response
+    if (!this.dismissedKeySet.has(key)) {
+      this.syncDismissedState([...this.dismissedIds, trimmed]);
+    }
+    this.patchFeedInLibraryByIds(new Set([key]), true);
+
+    if (options?.hidePlaylist && !this.hiddenPlaylistKeySet.has(key)) {
+      this.hiddenPlaylistIds = [...this.hiddenPlaylistIds, trimmed];
+      this.saveHiddenPlaylists();
+    }
+
+    if (!options?.silent) {
+      toast.info(options?.label ? `Oculto: ${options.label}` : "Recomendación ocultada");
+    }
+
+    const reqId = ++this.dismissSeq;
+    this.isUpdatingDismiss = true;
+    try {
+      const updated = await this.sendDismissAction("dismiss", trimmed);
+      if (reqId === this.dismissSeq) {
+        this.syncDismissedState(updated);
+      }
+      return true;
+    } catch {
+      // Keep optimistic state locally even if remote sync temporarily fails
+      return false;
+    } finally {
+      if (reqId === this.dismissSeq) {
+        this.isUpdatingDismiss = false;
+      }
+    }
+  }
+
+  async undismissItem(itemId: string, options?: { silent?: boolean }): Promise<boolean> {
+    const trimmed = itemId.trim();
+    if (!trimmed) return false;
+    const key = normalizeItemId(trimmed);
+
+    const remaining = this.dismissedIds.filter((id) => normalizeItemId(id) !== key);
+    this.syncDismissedState(remaining);
+    this.patchFeedInLibraryByIds(new Set([key]), false);
+
+    if (this.hiddenPlaylistKeySet.has(key)) {
+      this.hiddenPlaylistIds = this.hiddenPlaylistIds.filter((id) => normalizeItemId(id) !== key);
+      this.saveHiddenPlaylists();
+    }
+
+    const reqId = ++this.dismissSeq;
+    this.isUpdatingDismiss = true;
+    try {
+      const updated = await this.sendDismissAction("undismiss", trimmed);
+      if (reqId === this.dismissSeq) {
+        this.syncDismissedState(updated);
+      }
+      if (!options?.silent) {
+        toast.success("Recomendación restaurada");
+      }
+      void this.loadFeed(false, true);
+      return true;
+    } catch (err: unknown) {
+      if (!options?.silent) {
+        toast.error(`No se pudo restaurar: ${extractErrorMessage(err)}`);
+      }
+      return false;
+    } finally {
+      if (reqId === this.dismissSeq) {
+        this.isUpdatingDismiss = false;
+      }
+    }
+  }
+
+  async clearDismissed(): Promise<boolean> {
+    const previousKeys = new Set([
+      ...this.dismissedIds.map(normalizeItemId),
+      ...this.hiddenPlaylistIds.map(normalizeItemId)
+    ]);
+
+    this.syncDismissedState([]);
+    this.patchFeedInLibraryByIds(previousKeys, false);
+    if (this.hiddenPlaylistIds.length > 0) {
+      this.hiddenPlaylistIds = [];
+      this.saveHiddenPlaylists();
+    }
+
+    const reqId = ++this.dismissSeq;
+    this.isUpdatingDismiss = true;
+    try {
+      const updated = await this.sendDismissAction("clear", "");
+      if (reqId === this.dismissSeq) {
+        this.syncDismissedState(updated);
+      }
+      toast.success("Elementos ocultos restaurados");
+      void this.loadFeed(false, true);
+      return true;
+    } catch (err: unknown) {
+      toast.error(`No se pudieron restaurar ocultos: ${extractErrorMessage(err)}`);
+      return false;
+    } finally {
+      if (reqId === this.dismissSeq) {
+        this.isUpdatingDismiss = false;
+      }
+    }
+  }
+
+  restoreHiddenPlaylists(): void {
+    if (this.hiddenPlaylistIds.length === 0) return;
+    this.hiddenPlaylistIds = [];
+    this.saveHiddenPlaylists();
+    toast.info("Playlists ocultas visibles de nuevo");
   }
 
   private async runArtistUpdate(action: DiscoverArtistAction, artist: string): Promise<boolean> {
@@ -323,7 +654,10 @@ class DiscoverStore {
         });
       }
 
-      media.loadExternalPlaylist(metadata, `https://www.deezer.com/playlist/${playlist.id}`);
+      this.setDiscoverContext(playlist.id);
+      media.loadExternalPlaylist(metadata, `https://www.deezer.com/playlist/${playlist.id}`, {
+        preserveDiscoverContext: true
+      });
       onOpened?.();
     } catch (err: unknown) {
       toast.error(`No se pudo abrir la playlist: ${extractErrorMessage(err)}`);
@@ -332,11 +666,12 @@ class DiscoverStore {
     }
   }
 
-  async openAlbum(albumUrl: string, onOpened?: () => void): Promise<void> {
+  async openAlbum(albumUrl: string, onOpened?: () => void, itemId?: string): Promise<void> {
     const clean = albumUrl.trim();
     if (!clean) return;
+    this.setDiscoverContext(itemId ?? null);
     onOpened?.();
-    await media.inspectUrl(clean, { openDrawer: true });
+    await media.inspectUrl(clean, { openDrawer: true, preserveDiscoverContext: true });
   }
 
   async downloadTrack(
@@ -345,6 +680,7 @@ class DiscoverStore {
       title: string;
       artist?: string;
       thumbnail: string | null;
+      itemId?: string;
     },
     onNeedsRemoteConfig: () => void
   ): Promise<void> {
@@ -358,12 +694,17 @@ class DiscoverStore {
     });
     if (res.needsConfig) {
       onNeedsRemoteConfig();
+      return;
+    }
+    if ((res.ok || res.queuedOffline) && params.itemId) {
+      void this.dismissItem(params.itemId, { silent: true });
     }
   }
 
   markDownloadedByUrl(url: string): void {
     if (!url || !this.feed) return;
     let changed = false;
+    const autoDismissIds: string[] = [];
 
     const countrySongs = this.feed.country_songs.map((t) => {
       if (t.download_url === url && !t.in_library) {
@@ -382,9 +723,14 @@ class DiscoverStore {
     });
 
     const radarReleases = this.feed.radar_releases.map((r) => {
-      if ((r.download_url === url || r.album_url === url) && !r.in_library) {
-        changed = true;
-        return { ...r, in_library: true };
+      if (r.download_url === url || r.album_url === url) {
+        if (!this.isDismissed(r.id)) {
+          autoDismissIds.push(r.id);
+        }
+        if (!r.in_library) {
+          changed = true;
+          return { ...r, in_library: true };
+        }
       }
       return r;
     });
@@ -396,6 +742,10 @@ class DiscoverStore {
         global_songs: globalSongs,
         radar_releases: radarReleases
       };
+    }
+
+    for (const id of autoDismissIds) {
+      void this.dismissItem(id, { silent: true });
     }
   }
 
