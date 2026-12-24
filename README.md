@@ -2,16 +2,16 @@
 
 # SnapStream
 
-**Tu música y videos en máxima calidad, sin suscripciones — desde tu PC o celular.**
+**Organizá y descargá contenido multimedia para tu biblioteca personal — desde tu PC o celular.**
 
-[![Versión](https://img.shields.io/badge/versión-v0.6.1-6366f1?style=for-the-badge)](https://github.com/EmaBilibili/snapstream/releases/latest)
+[![Versión](https://img.shields.io/badge/versión-v0.6.2-6366f1?style=for-the-badge)](https://github.com/EmaBilibili/snapstream/releases/latest)
 [![Plataformas](https://img.shields.io/badge/Windows_%7C_Linux_%7C_Android-1e293b?style=for-the-badge)](https://github.com/EmaBilibili/snapstream/releases/latest)
 [![Licencia MIT](https://img.shields.io/badge/licencia-MIT-10b981?style=for-the-badge)](LICENSE)
 
 <br />
 
 <a href="https://github.com/EmaBilibili/snapstream/releases/latest">
-  <img src="https://img.shields.io/badge/⬇_DESCARGAR_SNAPSTREAM_v0.6.1-Windows_·_Linux_·_Android-7c3aed?style=for-the-badge" alt="Descargar SnapStream v0.6.1" height="44" />
+  <img src="https://img.shields.io/badge/⬇_DESCARGAR_SNAPSTREAM_v0.6.2-Windows_·_Linux_·_Android-7c3aed?style=for-the-badge" alt="Descargar SnapStream v0.6.2" height="44" />
 </a>
 
 <br /><br />
@@ -24,10 +24,10 @@
 
 ## ¿Qué podés hacer con SnapStream?
 
-- **Música lista para tu biblioteca**: bajá canciones en **OPUS**, **MP3 320 kbps**, **M4A** o **FLAC** con **carátula cuadrada 1:1**, metadatos editables y **letras sincronizadas (`.lrc`)** descargadas automáticamente para Navidrome y Symfonium.
-- **Mandá canciones desde el celular en 1 toque**: abrí YouTube, YouTube Music, Spotify, TikTok o Instagram en Android, tocá **Compartir → SnapStream** y tu PC descarga el archivo al instante (en tu Wi-Fi o desde la calle con Tailscale).
-- **Descubrí música nueva sin salir de la app**: explorá las **tendencias de tu país** (Argentina por defecto), **Éxitos Globales**, **playlists famosas** y un **Radar automático** que te avisa cuando tus artistas favoritos sacan algo nuevo.
-- **Importá playlists y álbumes completos**: pegá un enlace de **YouTube, Spotify o Apple Music**, elegí qué pistas bajar (detecta las que ya tenés en tu PC) o seguí playlists en automático con **Watchlist**.
+- **Audio listo para tu biblioteca**: guardá pistas en **OPUS**, **MP3 320 kbps**, **M4A** o **FLAC** con **carátula cuadrada 1:1**, metadatos editables y **letras sincronizadas (`.lrc`)** opcionales para Navidrome y Symfonium.
+- **Enviá enlaces desde el celular en 1 toque**: desde cualquier app compatible en Android, tocá **Compartir → SnapStream** y tu PC procesa la tarea al instante (en tu Wi-Fi o de forma privada con Tailscale).
+- **Descubrí lanzamientos sin salir de la app**: explorá **tendencias por país** (Argentina por defecto), **Éxitos Globales**, **playlists por categoría** (con rotación) y un **Radar automático** de novedades de los artistas en tu biblioteca.
+- **Gestión de colecciones y Watchlist**: organizá playlists públicas y álbumes, elegí qué elementos incluir (detecta los que ya tenés en tu PC) o seguí colecciones actualizadas con **Watchlist**.
 - **Videos e imágenes sin vueltas**: descargá videos hasta en **4K** o pegá **varios enlaces juntos** en un solo lote — también podés arrastrar links directo a la ventana.
 - **Mantenimiento en 1 clic**: actualizá `yt-dlp` desde la barra lateral, instalá **FFmpeg** automáticamente en Windows y mantené tu biblioteca limpia sin tocar archivos importantes (`.m3u8` protegidos).
 
@@ -38,17 +38,17 @@
 Entrá a [**GitHub Releases (última versión)**](https://github.com/EmaBilibili/snapstream/releases/latest) y elegí tu dispositivo:
 
 ### Windows
-1. Descargá **`SnapStream_0.6.1_x64-setup.exe`** (o el `.msi`) e instalalo como cualquier programa.
+1. Descargá **`SnapStream_0.6.2_x64-setup.exe`** (o el `.msi`) e instalalo como cualquier programa.
 2. Abrí SnapStream. Si en el bloque **Motor** (abajo a la izquierda) falta FFmpeg, tocá el botón **Instalar FFmpeg**: la app lo descarga y configura sola en 1 clic.
 3. Si Windows pregunta por el Firewall, elegí **Redes privadas → Permitir acceso** para conectar tu celular.
 
 ### Linux
-1. Descargá **`SnapStream_0.6.1_amd64.AppImage`** (universal), **`.deb`** (Ubuntu/Debian) o **`.rpm`** (Fedora).
-2. Si usás el `.AppImage`, dale permiso de ejecución (clic derecho → *Propiedades → Permitir ejecutar*, o `chmod +x SnapStream_0.6.1_amd64.AppImage`) y abrilo.
+1. Descargá **`SnapStream_0.6.2_amd64.AppImage`** (universal), **`.deb`** (Ubuntu/Debian) o **`.rpm`** (Fedora).
+2. Si usás el `.AppImage`, dale permiso de ejecución (clic derecho → *Propiedades → Permitir ejecutar*, o `chmod +x SnapStream_0.6.2_amd64.AppImage`) y abrilo.
 3. Asegurate de tener `ffmpeg` instalado (en Arch Linux / CachyOS también tenés el paquete listo en [`aur-package/`](aur-package/)).
 
 ### Android
-1. Desde tu celular, descargá **`SnapStream-v0.6.1-android-arm64.apk`**.
+1. Desde tu celular, descargá **`SnapStream-v0.6.2-android-arm64.apk`**.
 2. Tocá el archivo para instalarlo y activá **Instalar apps desconocidas** cuando Android te lo pida.
 3. Emparejalo con tu PC escaneando el QR (toma 30 segundos).
 
@@ -58,7 +58,7 @@ Entrá a [**GitHub Releases (última versión)**](https://github.com/EmaBilibili
 
 1. En tu PC, hacé clic en **Servidor LAN** (abajo a la izquierda) y tocá **Mostrar QR**.
 2. En tu celular, abrí **SnapStream**, tocá el botón de **PC** arriba a la derecha → **Escanear QR** y tocá **Guardar**.
-3. **¡Listo!** Ya podés compartir enlaces desde YouTube, YouTube Music o Spotify directo a tu PC, ver el progreso en vivo y explorar tu Radar desde el celular.
+3. **¡Listo!** Ya podés enviar enlaces públicos compatibles directo a tu PC desde Android, ver el progreso en vivo y consultar tu Radar desde el celular.
 
 <table>
   <tr>
@@ -96,8 +96,19 @@ Seguí varias descargas simultáneas, letras `.lrc` y pedidos que llegan desde t
 ---
 
 > [!TIP]
-> ### ¿Querés armar tu propio Spotify gratis?
-> Seguí nuestra [**Guía paso a paso: Armá tu propio Spotify gratis (SnapStream + Navidrome + Symfonium)**](docs/GUIA_ENTORNO_COMPLETO.md) para conectar SnapStream con **Navidrome**, escuchar toda tu música en **Symfonium** con caché offline y usar todo fuera de casa gratis con **Tailscale** (instrucciones completas para Windows, Linux y Android).
+> ### ¿Querés conectar tu biblioteca personal con Navidrome y Symfonium?
+> Seguí nuestra [**Guía paso a paso: Biblioteca musical autohospedada (SnapStream + Navidrome + Symfonium)**](docs/GUIA_ENTORNO_COMPLETO.md) para organizar tu música local (CDs ripeados, compras sin DRM o contenido con licencia libre) en **Navidrome**, reproducirla en **Symfonium** con caché offline y acceder desde fuera de casa con **Tailscale**.
+
+---
+
+## Aviso legal (uso responsable)
+
+SnapStream es una interfaz gráfica de código abierto para gestionar y descargar contenido multimedia local o en línea mediante [`yt-dlp`](https://github.com/yt-dlp/yt-dlp).
+
+- **No aloja ni distribuye** contenido protegido por derechos de autor.
+- **No elude ni desencripta DRM** de servicios de streaming.
+- Está pensado para **contenido propio, dominio público, licencias Creative Commons, podcasts abiertos** o material para el cual cuentes con **autorización expresa del titular**.
+- Cada usuario es responsable de cumplir las leyes de propiedad intelectual vigentes en su país y los términos de servicio de las plataformas que utilice.
 
 ---
 

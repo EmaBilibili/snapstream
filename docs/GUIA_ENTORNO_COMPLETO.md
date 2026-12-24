@@ -1,11 +1,14 @@
-# Armá tu propio Spotify gratis: SnapStream + Navidrome + Symfonium
+# Guía completa: Biblioteca musical privada (SnapStream + Navidrome + Symfonium)
 
-Esta guía te lleva **paso a paso** para armar tu propio servicio de música privado, sin suscripciones ni anuncios, donde:
+Esta guía te lleva **paso a paso** para armar tu propio servidor de música privado y autohospedado para tu biblioteca personal, donde:
 
-- Descargás canciones y playlists desde tu **PC** o directamente desde el **celular** (con *Compartir → SnapStream* desde YouTube, YouTube Music o Spotify).
-- Tu PC guarda cada pista en máxima calidad con **carátula cuadrada 1:1**, metadatos limpios y **letras sincronizadas (`.lrc`)**.
+- Gestionás archivos de audio y colecciones desde tu **PC** o desde el **celular** (con *Compartir → SnapStream* para enlaces públicos compatibles).
+- Tu PC organiza cada pista en tu carpeta local con **carátula cuadrada 1:1**, metadatos limpios y **letras sincronizadas (`.lrc`)** opcionales.
 - **Navidrome** indexa automáticamente tu carpeta de música en segundos.
-- **Symfonium** reproduce toda tu biblioteca en Android con caché offline, tanto en el Wi-Fi de tu casa como en la calle con **Tailscale** (100% gratis).
+- **Symfonium** reproduce tu biblioteca en Android con caché offline, tanto en el Wi-Fi de tu casa como fuera de ella mediante **Tailscale**.
+
+> [!NOTE]
+> **Uso responsable:** esta guía está pensada para organizar tu propia biblioteca legal (CDs propios, compras digitales sin DRM en tiendas como Bandcamp/Qobuz/iTunes, grabaciones propias o material bajo licencia Creative Commons/dominio público). SnapStream no aloja contenido ni elude DRM; respetá siempre los derechos de autor y los términos de servicio de cada plataforma.
 
 > [!TIP]
 > No hace falta saber programar ni abrir puertos en tu router. Si seguís los pasos en orden, en unos **15 minutos** lo tenés todo andando.
@@ -16,10 +19,10 @@ Esta guía te lleva **paso a paso** para armar tu propio servicio de música pri
 
 ```mermaid
 flowchart LR
-    Phone["📱 Celular Android<br/>YouTube / Spotify / SnapStream"] -->|"Compartir URL (LAN o Tailscale :48792)"| PC["💻 Tu PC con SnapStream<br/>Descarga OPUS/MP3 + Carátula + .lrc"]
+    Phone["📱 Celular Android<br/>Enlaces públicos / SnapStream"] -->|"Compartir URL (LAN o Tailscale :48792)"| PC["💻 Tu PC con SnapStream<br/>Procesa OPUS/MP3 + Carátula + .lrc"]
     PC -->|"Guarda archivos + avisa escaneo"| Music["📁 Carpeta de música<br/>(navidrome/music)"]
     Music -->|"Indexa en segundos"| Navi["🎵 Navidrome<br/>Servidor de música (:4533)"]
-    Navi -->|"Streaming + letras + caché offline"| Symf["🎧 Symfonium en Android<br/>Tu reproductor tipo Spotify"]
+    Navi -->|"Streaming + letras + caché offline"| Symf["🎧 Symfonium en Android<br/>Reproductor para tu biblioteca"]
 ```
 
 1. **SnapStream (PC)** hace el trabajo pesado: baja la música, limpia los títulos, incrusta la carátula cuadrada, busca la letra sincronizada en LRCLIB y le avisa a Navidrome.
@@ -35,7 +38,7 @@ flowchart LR
 ### En Windows
 
 1. Entrá a la página oficial de descargas: [**GitHub Releases (última versión)**](https://github.com/EmaBilibili/snapstream/releases/latest).
-2. Descargá el instalador **`SnapStream_0.6.1_x64-setup.exe`** (o el `.msi`) y ejecutalo.
+2. Descargá el instalador **`SnapStream_0.6.2_x64-setup.exe`** (o el `.msi`) y ejecutalo.
    - Si aparece el aviso de *Windows SmartScreen* ("Windows protegió su PC"), hacé clic en **Más información → Ejecutar de todas formas**.
 3. Abrí **SnapStream**. En la esquina inferior izquierda (bloque **Motor**):
    - `yt-dlp` ya viene incluido y listo.
@@ -52,16 +55,16 @@ flowchart LR
 1. Descargá el paquete que prefieras desde [**GitHub Releases**](https://github.com/EmaBilibili/snapstream/releases/latest):
    - **Universal (`.AppImage`)**:
      ```bash
-     chmod +x SnapStream_0.6.1_amd64.AppImage
-     ./SnapStream_0.6.1_amd64.AppImage
+     chmod +x SnapStream_0.6.2_amd64.AppImage
+     ./SnapStream_0.6.2_amd64.AppImage
      ```
    - **Ubuntu / Debian (`.deb`)**:
      ```bash
-     sudo apt install ./SnapStream_0.6.1_amd64.deb ffmpeg
+     sudo apt install ./SnapStream_0.6.2_amd64.deb ffmpeg
      ```
    - **Fedora / openSUSE (`.rpm`)**:
      ```bash
-     sudo dnf install ./SnapStream-0.6.1-1.x86_64.rpm ffmpeg
+     sudo dnf install ./SnapStream-0.6.2-1.x86_64.rpm ffmpeg
      ```
    - **Arch Linux / CachyOS (AUR)**:
      ```bash
@@ -156,7 +159,7 @@ Ahora conectamos ambos para que cada canción que descargues aparezca sola en tu
 
 ## Paso 3 — Instalar SnapStream en Android y emparejar con QR
 
-1. Desde tu celular, abrí [**GitHub Releases**](https://github.com/EmaBilibili/snapstream/releases/latest) y descargá **`SnapStream-v0.6.1-android-arm64.apk`**.
+1. Desde tu celular, abrí [**GitHub Releases**](https://github.com/EmaBilibili/snapstream/releases/latest) y descargá **`SnapStream-v0.6.2-android-arm64.apk`**.
 2. Tocalo para instalar. Si Android avisa por seguridad, habilitá **Instalar apps desconocidas** para tu navegador o gestor de archivos.
 3. **Emparejá con tu PC en 10 segundos**:
    - En tu **PC**, abrí **Servidor LAN** y tocá **Mostrar QR**.
@@ -166,12 +169,12 @@ Ahora conectamos ambos para que cada canción que descargues aparezca sola en tu
 
    *(Si preferís no usar cámara, en la PC tocá **Copiar enlace de emparejamiento**, enviátelo y tocalo o pegalo en Android con **Pegar enlace de emparejamiento**.)*
 
-### Enviar canciones en 1 toque desde cualquier app
+### Enviar enlaces en 1 toque desde cualquier app
 
-1. Abrí **YouTube**, **YouTube Music**, **Spotify**, **Apple Music**, **TikTok** o **Instagram**.
+1. Abrí cualquier app con enlaces públicos compatibles (por ejemplo, contenido propio, podcasts o material con licencia libre).
 2. Tocá **Compartir → SnapStream**.
-3. Tocá **Enviar a PC** (o activá el envío automático dentro del modal para que ni te pregunte).
-4. Tu PC descarga el tema en segundo plano, agrega carátula 1:1 y `.lrc`, y le avisa a Navidrome.
+3. Tocá **Enviar a PC** (o activá el envío automático dentro del modal para enviarlo directo).
+4. Tu PC procesa el archivo en segundo plano, agrega carátula 1:1 y `.lrc` (si están disponibles), y le avisa a Navidrome.
 
 ---
 
@@ -229,7 +232,7 @@ Si usás Linux (en tu PC principal, una mini PC o una Raspberry/servidor domést
 1. Copiá el binario (o tu `.AppImage` renombrado) a `~/.local/bin/snapstream` y dale permisos de ejecución:
    ```bash
    mkdir -p ~/.local/bin
-   cp SnapStream_0.6.1_amd64.AppImage ~/.local/bin/snapstream
+   cp SnapStream_0.6.2_amd64.AppImage ~/.local/bin/snapstream
    chmod +x ~/.local/bin/snapstream
    ```
    *(Si instalaste desde `.deb`, `.rpm` o AUR, editá `ExecStart` en el archivo `.service` para apuntar a `/usr/bin/snapstream --headless`.)*
@@ -265,8 +268,8 @@ Si usás Linux (en tu PC principal, una mini PC o una Raspberry/servidor domést
 - **Fuera de casa**: confirmá que la app de **Tailscale** esté conectada (interruptor activado) tanto en el celular como en la PC.
 - **Token desactualizado**: si regeneraste el token en la PC, simplemente volvé a escanear el QR desde Android.
 
-### YouTube o Spotify dan error al descargar una canción
-YouTube cambia detalles internos cada cierto tiempo.
+### Un enlace público da error al procesarse
+Algunas plataformas cambian detalles internos cada cierto tiempo.
 - Hacé clic en **Actualizar yt-dlp** en la barra lateral izquierda de SnapStream (bloque **Motor**). SnapStream baja la última versión oficial verificada con SHA-256 sin que tengas que reinstalar nada.
 
 ### Android bloquea la instalación del APK
