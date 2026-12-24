@@ -3,6 +3,7 @@
   import { open } from "@tauri-apps/plugin-dialog";
   import { Link2 } from "lucide-svelte";
   import ActiveStrip from "$lib/components/ActiveStrip.svelte";
+  import DiscoverPanel from "$lib/components/DiscoverPanel.svelte";
   import DownloadQueue from "$lib/components/DownloadQueue.svelte";
   import SearchPanel from "$lib/components/SearchPanel.svelte";
   import Sidebar, { type NavTab } from "$lib/components/Sidebar.svelte";
@@ -12,6 +13,7 @@
   import ServerInfoModal from "$lib/components/modals/ServerInfoModal.svelte";
   import ShareTargetModal from "$lib/components/modals/ShareTargetModal.svelte";
   import UpdateModal from "$lib/components/modals/UpdateModal.svelte";
+  import { discover } from "$lib/state/discover.svelte";
   import { downloads } from "$lib/state/downloads.svelte";
   import { media } from "$lib/state/media.svelte";
   import { settings } from "$lib/state/settings.svelte";
@@ -154,6 +156,7 @@
   onMount(() => {
     downloads.setOnTrackFinished((url, matchedFile) => {
       media.markFinishedByUrl(url, matchedFile);
+      discover.markDownloadedByUrl(url);
     });
 
     const handleAndroidShareEvent = (e: Event) => {
@@ -185,6 +188,7 @@
         handleIncomingAndroidShare(initialShare);
       }
       void updater.check(false, settings.environment?.os);
+      void discover.init();
     });
 
     const handleKeydown = (e: KeyboardEvent) => {
@@ -198,6 +202,9 @@
       } else if (e.key === "3") {
         e.preventDefault();
         activeTab = "queue";
+      } else if (e.key === "4") {
+        e.preventDefault();
+        activeTab = "discover";
       }
     };
 
@@ -243,6 +250,11 @@
         <SearchPanel
           onopenremote={() => (showRemoteModal = true)}
           oninspect={handleInspectFromSearch}
+        />
+      {:else if activeTab === "discover"}
+        <DiscoverPanel
+          onopenurl={() => (activeTab = "url")}
+          onopenremote={() => (showRemoteModal = true)}
         />
       {:else}
         <DownloadQueue

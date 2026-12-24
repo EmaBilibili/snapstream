@@ -10,6 +10,7 @@ import {
   startDownload as startLocalDownloadIpc
 } from "$lib/ipc/client";
 import type {
+  CustomMetadata,
   DownloadItem,
   DownloadMode,
   DownloadProgressEvent,
@@ -53,9 +54,23 @@ export interface OutboxEntry {
   thumbnail: string | null;
   mode: DownloadMode;
   quality: string;
+  customMetadata?: CustomMetadata;
   attempts: number;
   nextRetryAt: number;
   createdAt: number;
+}
+
+function sanitizeCustomMetadata(raw?: CustomMetadata | null): CustomMetadata | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const artist = typeof raw.artist === "string" ? raw.artist.trim() : "";
+  const title = typeof raw.title === "string" ? raw.title.trim() : "";
+  const album = typeof raw.album === "string" ? raw.album.trim() : "";
+  if (!artist && !title && !album) return undefined;
+  const result: CustomMetadata = {};
+  if (artist) result.artist = artist;
+  if (title) result.title = title;
+  if (album) result.album = album;
+  return result;
 }
 
 export function isActiveStatus(status: DownloadStatus): boolean {
@@ -105,6 +120,7 @@ function sanitizeStoredItem(raw: Partial<DownloadItem>): DownloadItem | null {
     filename: raw.filename,
     errorMsg: raw.errorMsg,
     skippedReason: raw.skippedReason,
+    customMetadata: sanitizeCustomMetadata(raw.customMetadata),
     createdAt: typeof raw.createdAt === "number" ? raw.createdAt : Date.now()
   };
 }
@@ -120,6 +136,7 @@ function sanitizeOutboxEntry(raw: Partial<OutboxEntry>): OutboxEntry | null {
     thumbnail: raw.thumbnail ?? null,
     mode,
     quality: raw.quality ?? (mode === "audio" ? "opus" : "best"),
+    customMetadata: sanitizeCustomMetadata(raw.customMetadata),
     attempts: typeof raw.attempts === "number" && raw.attempts >= 0 ? raw.attempts : 0,
     nextRetryAt: typeof raw.nextRetryAt === "number" ? raw.nextRetryAt : Date.now(),
     createdAt: typeof raw.createdAt === "number" ? raw.createdAt : Date.now()
@@ -522,9 +539,11 @@ class DownloadsStore {
     thumbnail: string | null;
     mode: DownloadMode;
     quality: string;
+    customMetadata?: CustomMetadata;
     silent?: boolean;
   }): Promise<DownloadItem> {
     const id = generateId("dl");
+    const customMetadata = sanitizeCustomMetadata(params.customMetadata);
     const newItem: DownloadItem = {
       id,
       url: params.url,
@@ -537,6 +556,7 @@ class DownloadsStore {
       eta: "",
       status: "queued",
       isRemote: false,
+      customMetadata,
       createdAt: Date.now()
     };
 
@@ -554,7 +574,10 @@ class DownloadsStore {
         outputDir: settings.downloadDir,
         mode: params.mode,
         quality: params.quality,
-        thumbnailUrl: params.thumbnail
+        thumbnailUrl: params.thumbnail,
+        customArtist: customMetadata?.artist,
+        customTitle: customMetadata?.title,
+        customAlbum: customMetadata?.album
       });
     } catch (err: unknown) {
       const msg = extractErrorMessage(err);
@@ -574,6 +597,7 @@ class DownloadsStore {
       thumbnail: string | null;
       mode: DownloadMode;
       quality: string;
+      customMetadata?: CustomMetadata;
     },
     attempts: number,
     silent?: boolean
@@ -592,6 +616,7 @@ class DownloadsStore {
       thumbnail: params.thumbnail,
       mode: params.mode,
       quality: params.quality,
+      customMetadata: sanitizeCustomMetadata(params.customMetadata),
       attempts,
       nextRetryAt,
       createdAt: Date.now()
@@ -608,6 +633,7 @@ class DownloadsStore {
     thumbnail: string | null;
     mode: DownloadMode;
     quality: string;
+    customMetadata?: CustomMetadata;
     pcIp?: string;
     silent?: boolean;
   }): Promise<{ ok: boolean; needsConfig?: boolean; queuedOffline?: boolean }> {
@@ -617,6 +643,7 @@ class DownloadsStore {
     }
 
     const tempId = generateId("remote");
+    const customMetadata = sanitizeCustomMetadata(params.customMetadata);
     const displayHost =
       params.pcIp?.trim().replace(/\/+$/, "") || settings.preferredDisplayHost || undefined;
     const token = settings.remoteToken.trim() || undefined;
@@ -635,6 +662,7 @@ class DownloadsStore {
       status: "queued",
       isRemote: true,
       remoteHost: displayHost,
+      customMetadata,
       createdAt: Date.now()
     };
 
@@ -656,7 +684,10 @@ class DownloadsStore {
         title: params.title,
         mode: params.mode,
         quality: params.quality,
-        thumbnail: params.thumbnail
+        thumbnail: params.thumbnail,
+        custom_artist: customMetadata?.artist ?? null,
+        custom_title: customMetadata?.title ?? null,
+        custom_album: customMetadata?.album ?? null
       };
 
       try {
@@ -729,7 +760,10 @@ class DownloadsStore {
           title: entry.title,
           mode: entry.mode,
           quality: entry.quality,
-          thumbnail: entry.thumbnail
+          thumbnail: entry.thumbnail,
+          custom_artist: entry.customMetadata?.artist ?? null,
+          custom_title: entry.customMetadata?.title ?? null,
+          custom_album: entry.customMetadata?.album ?? null
         },
         token
       );
@@ -912,7 +946,8 @@ class DownloadsStore {
         title: item.title,
         thumbnail: item.thumbnail,
         mode: item.mode,
-        quality: item.quality
+        quality: item.quality,
+        customMetadata: item.customMetadata
       });
     } else {
       await this.startLocal({
@@ -920,7 +955,8 @@ class DownloadsStore {
         title: item.title,
         thumbnail: item.thumbnail,
         mode: item.mode,
-        quality: item.quality
+        quality: item.quality,
+        customMetadata: item.customMetadata
       });
     }
   }
@@ -931,6 +967,7 @@ class DownloadsStore {
     thumbnail?: string | null;
     mode: DownloadMode;
     quality: string;
+    customMetadata?: CustomMetadata;
     target?: DownloadTarget;
     pcIp?: string;
     silent?: boolean;
@@ -945,6 +982,7 @@ class DownloadsStore {
         thumbnail,
         mode: params.mode,
         quality: params.quality,
+        customMetadata: params.customMetadata,
         pcIp: params.pcIp,
         silent: params.silent
       });
@@ -956,6 +994,7 @@ class DownloadsStore {
       thumbnail,
       mode: params.mode,
       quality: params.quality,
+      customMetadata: params.customMetadata,
       silent: params.silent
     });
     return { ok: true };
@@ -1026,6 +1065,7 @@ class DownloadsStore {
           thumbnail: item.thumbnail,
           mode: item.mode,
           quality: item.quality,
+          customMetadata: item.customMetadata,
           target: item.isRemote ? "remote" : "local",
           silent: true
         });

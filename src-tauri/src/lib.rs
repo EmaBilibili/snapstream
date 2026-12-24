@@ -86,6 +86,7 @@ pub fn run_headless() -> Result<(), String> {
         });
 
         let sink: Arc<dyn ProgressSink> = Arc::new(HeadlessProgressSink);
+        crate::services::watchlist::start_watchlist_scheduler(sink.clone(), state.clone());
         crate::server::serve_with_listener(listener, sink, state.clone()).await;
 
         signal_task.abort();
@@ -117,8 +118,12 @@ pub fn run() {
 
     builder = builder
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_process::init());
+
+    #[cfg(not(test))]
+    {
+        builder = builder.plugin(tauri_plugin_dialog::init());
+    }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
@@ -140,11 +145,15 @@ pub fn run() {
 
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             {
+                #[cfg(not(test))]
                 let has_tray = crate::platform::tray::setup_tray(app, &state).unwrap_or(false);
+                #[cfg(test)]
+                let has_tray = false;
                 state.set_has_tray(has_tray);
 
                 let handle = app.handle().clone();
                 let sink: Arc<dyn ProgressSink> = Arc::new(TauriProgressSink::new(handle));
+                crate::services::watchlist::start_watchlist_scheduler(sink.clone(), state.clone());
                 crate::server::start_embedded_server(sink, state.clone());
 
                 let start_minimized = std::env::args()
@@ -199,6 +208,16 @@ pub fn run() {
             commands::list_local_remote_downloads,
             commands::open_path_in_file_manager,
             commands::check_tracks_exist,
+            commands::scan_library_hygiene,
+            commands::clean_library_items,
+            commands::get_discover_feed,
+            commands::get_discover_playlist,
+            commands::update_discover_artists,
+            commands::list_watchlist,
+            commands::add_watchlist_item,
+            commands::remove_watchlist_item,
+            commands::toggle_watchlist_item,
+            commands::sync_watchlist_item,
             commands::get_server_info,
             commands::get_server_config,
             commands::save_server_config,
@@ -213,6 +232,9 @@ pub fn run() {
             commands::get_remote_media_info,
             commands::search_remote_music,
             commands::check_remote_tracks_exist,
+            commands::remote_get_discover_feed,
+            commands::remote_get_discover_playlist,
+            commands::remote_update_discover_artists,
             commands::check_latest_release,
         ])
         .run(tauri::generate_context!())

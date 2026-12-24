@@ -10,7 +10,10 @@
     EyeOff,
     FileText,
     FolderOpen,
+    FolderTree,
+    Gauge,
     Globe,
+    Layers,
     Link2,
     Loader2,
     Power,
@@ -18,13 +21,16 @@
     RefreshCw,
     Save,
     Server,
-    ShieldCheck
+    ShieldCheck,
+    Sparkles,
+    Volume2
   } from "lucide-svelte";
   import { settings } from "$lib/state/settings.svelte";
   import { toast } from "$lib/state/toast.svelte";
   import { copyToClipboard } from "$lib/utils/clipboard";
   import { buildPairingUri } from "$lib/utils/pairing";
   import Modal from "../ui/Modal.svelte";
+  import LibraryCleanerModal from "./LibraryCleanerModal.svelte";
 
   interface Props {
     open: boolean;
@@ -48,8 +54,15 @@
   let draftSponsorblock = $state(false);
   let draftFetchLyrics = $state(true);
   let draftDesktopNotifications = $state(true);
+  let draftMaxConcurrent = $state(3);
+  let draftRateLimit = $state("");
+  let draftOrganizeByArtistAlbum = $state(false);
+  let draftApplyReplaygain = $state(false);
+  let showCleanerModal = $state(false);
   let showNavPassword = $state(false);
   let seededForOpen = false;
+
+  const RATE_LIMIT_RE = /^[0-9]{1,5}[KMGkmg]?$/;
 
   function syncDraftFromConfig() {
     const cfg = settings.serverConfig;
@@ -62,6 +75,10 @@
     draftSponsorblock = Boolean(cfg?.sponsorblock_enabled);
     draftFetchLyrics = cfg?.fetch_lyrics ?? true;
     draftDesktopNotifications = cfg?.desktop_notifications ?? true;
+    draftMaxConcurrent = Math.min(5, Math.max(1, cfg?.max_concurrent_downloads ?? 3));
+    draftRateLimit = cfg?.rate_limit ?? "";
+    draftOrganizeByArtistAlbum = Boolean(cfg?.organize_by_artist_album);
+    draftApplyReplaygain = Boolean(cfg?.apply_replaygain);
   }
 
   $effect(() => {
@@ -136,6 +153,12 @@
   }
 
   async function handleSaveServerConfig() {
+    const trimmedRateLimit = draftRateLimit.trim();
+    if (trimmedRateLimit && !RATE_LIMIT_RE.test(trimmedRateLimit)) {
+      toast.warning("Límite de velocidad inválido. Usa un formato como 5M o 500K.");
+      return;
+    }
+
     const ok = await settings.saveServerConfig({
       remoteDownloadDir: draftRemoteDir.trim(),
       remoteVideoDir: draftRemoteVideoDir.trim(),
@@ -145,7 +168,11 @@
       navidromePassword: draftNavidromePassword.length > 0 ? draftNavidromePassword : null,
       sponsorblockEnabled: draftSponsorblock,
       fetchLyrics: draftFetchLyrics,
-      desktopNotifications: draftDesktopNotifications
+      desktopNotifications: draftDesktopNotifications,
+      maxConcurrentDownloads: Math.min(5, Math.max(1, Math.round(draftMaxConcurrent))),
+      rateLimit: trimmedRateLimit,
+      organizeByArtistAlbum: draftOrganizeByArtistAlbum,
+      applyReplaygain: draftApplyReplaygain
     });
     if (ok) {
       syncDraftFromConfig();
@@ -699,6 +726,132 @@
           </div>
         {/if}
 
+        <!-- Tier 3: Advanced Downloads & Library Hygiene -->
+        {#if isDesktop}
+          <div class="border-t border-white/8 pt-3 space-y-2.5">
+            <div class="inline-flex items-center gap-1.5 text-xs font-semibold text-[#f4f4f5]">
+              <Layers class="w-3.5 h-3.5 text-indigo-300" />
+              <span>Descargas avanzadas y biblioteca</span>
+            </div>
+
+            <!-- Concurrent Downloads + Rate Limit -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div class="space-y-1">
+                <span class="block text-[11px] font-medium text-[#e4e4e7]">
+                  Descargas simultáneas
+                </span>
+                <div class="grid grid-cols-5 gap-1 rounded-lg border border-white/10 bg-[#090b11] p-1">
+                  {#each [1, 2, 3, 4, 5] as count (count)}
+                    <button
+                      type="button"
+                      onclick={() => (draftMaxConcurrent = count)}
+                      aria-pressed={draftMaxConcurrent === count}
+                      class={`rounded-md py-1 font-tech text-xs font-semibold transition-colors cursor-pointer ${
+                        draftMaxConcurrent === count
+                          ? "bg-indigo-500/25 text-indigo-100 border border-indigo-400/40"
+                          : "text-[#a1a1aa] border border-transparent hover:text-white"
+                      }`}
+                    >
+                      {count}
+                    </button>
+                  {/each}
+                </div>
+              </div>
+
+              <div class="space-y-1">
+                <label for="server-rate-limit" class="inline-flex items-center gap-1 text-[11px] font-medium text-[#e4e4e7]">
+                  <Gauge class="w-3 h-3 text-indigo-300" />
+                  <span>Límite de velocidad</span>
+                </label>
+                <input
+                  id="server-rate-limit"
+                  type="text"
+                  bind:value={draftRateLimit}
+                  placeholder="Ej. 5M, 500K (vacío = sin límite)"
+                  class="w-full rounded-lg border border-white/10 bg-[#090b11] px-3 py-1.5 font-tech text-xs text-[#f4f4f5] placeholder-[#94a3b8] focus:border-indigo-400/70 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <!-- Organize by Artist/Album toggle -->
+            <div class="flex items-center justify-between gap-3 rounded-lg border border-white/8 bg-[#090b11] px-3 py-2">
+              <div class="min-w-0">
+                <div class="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#e4e4e7]">
+                  <FolderTree class="w-3.5 h-3.5 text-indigo-300" />
+                  <span>Organizar en subcarpetas Artista/Álbum</span>
+                </div>
+                <div class="text-[10px] text-[#94a3b8]">
+                  Opcional. Déjalo desactivado para conservar carpetas planas compatibles con tus playlists .m3u8.
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={draftOrganizeByArtistAlbum}
+                aria-label="Organizar en subcarpetas Artista/Álbum"
+                onclick={() => (draftOrganizeByArtistAlbum = !draftOrganizeByArtistAlbum)}
+                class={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
+                  draftOrganizeByArtistAlbum
+                    ? "border-indigo-400/60 bg-indigo-500/80"
+                    : "border-white/15 bg-white/10"
+                }`}
+              >
+                <span
+                  class={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
+                    draftOrganizeByArtistAlbum ? "translate-x-4" : "translate-x-0.5"
+                  }`}
+                ></span>
+              </button>
+            </div>
+
+            <!-- ReplayGain toggle -->
+            <div class="flex items-center justify-between gap-3 rounded-lg border border-white/8 bg-[#090b11] px-3 py-2">
+              <div class="min-w-0">
+                <div class="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#e4e4e7]">
+                  <Volume2 class="w-3.5 h-3.5 text-indigo-300" />
+                  <span>ReplayGain sin pérdida (rsgain)</span>
+                </div>
+                <div class="text-[10px] text-[#94a3b8]">
+                  Etiqueta el volumen normalizado tras cada descarga sin recodificar el audio (requiere rsgain instalado).
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={draftApplyReplaygain}
+                aria-label="Activar ReplayGain sin pérdida (rsgain)"
+                onclick={() => (draftApplyReplaygain = !draftApplyReplaygain)}
+                class={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
+                  draftApplyReplaygain
+                    ? "border-indigo-400/60 bg-indigo-500/80"
+                    : "border-white/15 bg-white/10"
+                }`}
+              >
+                <span
+                  class={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
+                    draftApplyReplaygain ? "translate-x-4" : "translate-x-0.5"
+                  }`}
+                ></span>
+              </button>
+            </div>
+
+            <!-- Library Cleaner Button -->
+            <button
+              type="button"
+              onclick={() => (showCleanerModal = true)}
+              class="flex w-full items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/8 hover:bg-emerald-500/15 px-3 py-2 text-left transition-colors cursor-pointer"
+            >
+              <span class="flex items-center gap-2 min-w-0">
+                <Sparkles class="w-3.5 h-3.5 shrink-0 text-emerald-300" />
+                <span class="text-[11px] font-medium text-emerald-100">
+                  Inspeccionar y limpiar biblioteca
+                </span>
+              </span>
+              <span class="text-[10px] font-tech text-emerald-300/90 shrink-0">.m3u8 seguras</span>
+            </button>
+          </div>
+        {/if}
+
         <!-- Action buttons -->
         <div class="flex flex-wrap items-center justify-end gap-2 pt-0.5">
           {#if navidromeConfigured}
@@ -755,3 +908,9 @@
     </button>
   {/snippet}
 </Modal>
+
+<LibraryCleanerModal
+  open={showCleanerModal}
+  targetDir={draftRemoteDir.trim() || settings.serverConfig?.effective_remote_dir || settings.downloadDir || undefined}
+  onclose={() => (showCleanerModal = false)}
+/>

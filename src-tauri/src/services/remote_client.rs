@@ -6,8 +6,9 @@ use url::Url;
 use crate::config::{REMOTE_PING_TIMEOUT_SECS, REMOTE_REQUEST_TIMEOUT_SECS, SERVER_PORT};
 use crate::error::{AppError, AppResult};
 use crate::models::{
-    MediaMetadata, PingResponse, RemoteDownloadPayload, RemoteDownloadQueued, RemoteDownloadStatus,
-    RemoteTrackExistStatus, SearchResult, TrackItemQuery,
+    ArtistPreferencesView, DiscoverFeed, MediaMetadata, PingResponse, RemoteDownloadPayload,
+    RemoteDownloadQueued, RemoteDownloadStatus, RemoteTrackExistStatus, SearchResult,
+    TrackItemQuery,
 };
 
 const AUTO_HTTPS_SUFFIXES: &[&str] = &[
@@ -290,6 +291,110 @@ pub async fn check_remote_tracks_exist(
     resp.json::<Vec<RemoteTrackExistStatus>>()
         .await
         .map_err(|e| AppError::Network(format!("Error procesando verificación de la PC: {e}")))
+}
+
+pub async fn remote_get_discover_feed(
+    client: &reqwest::Client,
+    pc_ip: &str,
+    token: Option<&str>,
+    country: Option<&str>,
+    force_refresh: bool,
+) -> AppResult<DiscoverFeed> {
+    let mut target = resolve_remote_url(pc_ip, "api/discover")?;
+    {
+        let mut pairs = target.query_pairs_mut();
+        if let Some(c) = country.map(str::trim).filter(|s| !s.is_empty()) {
+            pairs.append_pair("country", c);
+        }
+        if force_refresh {
+            pairs.append_pair("refresh", "1");
+        }
+    }
+
+    let resp = with_auth(
+        client
+            .get(target)
+            .timeout(Duration::from_secs(REMOTE_REQUEST_TIMEOUT_SECS + 15)),
+        token,
+    )
+    .send()
+    .await
+    .map_err(|e| AppError::Network(format!("Error obteniendo Descubrir desde la PC: {e}")))?;
+
+    if !resp.status().is_success() {
+        return Err(handle_error_response(resp).await);
+    }
+
+    resp.json::<DiscoverFeed>()
+        .await
+        .map_err(|e| AppError::Network(format!("Respuesta de Descubrir remota no válida: {e}")))
+}
+
+pub async fn remote_get_discover_playlist(
+    client: &reqwest::Client,
+    pc_ip: &str,
+    token: Option<&str>,
+    playlist_id: &str,
+    title: Option<&str>,
+    thumbnail: Option<&str>,
+) -> AppResult<MediaMetadata> {
+    let mut target = resolve_remote_url(pc_ip, "api/discover/playlist")?;
+    {
+        let mut pairs = target.query_pairs_mut();
+        pairs.append_pair("id", playlist_id.trim());
+        if let Some(t) = title.map(str::trim).filter(|s| !s.is_empty()) {
+            pairs.append_pair("title", t);
+        }
+        if let Some(th) = thumbnail.map(str::trim).filter(|s| !s.is_empty()) {
+            pairs.append_pair("thumbnail", th);
+        }
+    }
+
+    let resp = with_auth(
+        client
+            .get(target)
+            .timeout(Duration::from_secs(REMOTE_REQUEST_TIMEOUT_SECS)),
+        token,
+    )
+    .send()
+    .await
+    .map_err(|e| AppError::Network(format!("Error obteniendo playlist remota: {e}")))?;
+
+    if !resp.status().is_success() {
+        return Err(handle_error_response(resp).await);
+    }
+
+    resp.json::<MediaMetadata>()
+        .await
+        .map_err(|e| AppError::Network(format!("Playlist remota no válida: {e}")))
+}
+
+pub async fn remote_update_discover_artists(
+    client: &reqwest::Client,
+    pc_ip: &str,
+    token: Option<&str>,
+    action: &str,
+    artist: &str,
+) -> AppResult<ArtistPreferencesView> {
+    let target = resolve_remote_url(pc_ip, "api/discover/artists")?;
+    let resp = with_auth(
+        client
+            .post(target)
+            .timeout(Duration::from_secs(REMOTE_REQUEST_TIMEOUT_SECS))
+            .json(&serde_json::json!({ "action": action, "artist": artist })),
+        token,
+    )
+    .send()
+    .await
+    .map_err(|e| AppError::Network(format!("Error actualizando artistas en la PC: {e}")))?;
+
+    if !resp.status().is_success() {
+        return Err(handle_error_response(resp).await);
+    }
+
+    resp.json::<ArtistPreferencesView>()
+        .await
+        .map_err(|e| AppError::Network(format!("Respuesta de artistas remota no válida: {e}")))
 }
 
 #[cfg(test)]

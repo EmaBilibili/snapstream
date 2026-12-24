@@ -10,7 +10,8 @@ use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{
-    MAX_CONCURRENT_DOWNLOADS, SERVER_CONFIG_FILENAME, SERVER_PORT, SERVER_TOKEN_FILENAME,
+    MAX_CONCURRENT_DOWNLOADS_LIMIT, MIN_CONCURRENT_DOWNLOADS, SERVER_CONFIG_FILENAME, SERVER_PORT,
+    SERVER_TOKEN_FILENAME,
 };
 use crate::error::{AppError, AppResult};
 use crate::models::{
@@ -60,7 +61,7 @@ impl Default for ActiveDownloadHandle {
 #[derive(Clone)]
 pub struct AppState {
     pub http_client: reqwest::Client,
-    pub download_semaphore: Arc<Semaphore>,
+    download_semaphore: Arc<Mutex<Arc<Semaphore>>>,
     pub active_downloads: Arc<Mutex<HashMap<String, ActiveDownloadHandle>>>,
     pub remote_downloads: Arc<Mutex<VecDeque<RemoteDownloadStatus>>>,
     pub server_token: Arc<Mutex<String>>,
@@ -68,7 +69,7 @@ pub struct AppState {
     pub navidrome_scan_seq: Arc<AtomicU64>,
     pub server_running: Arc<AtomicBool>,
     pub has_tray: Arc<AtomicBool>,
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(all(not(any(target_os = "android", target_os = "ios")), not(test)))]
     pub tray_status_item: Arc<Mutex<Option<tauri::menu::MenuItem<tauri::Wry>>>>,
     pub server_port: u16,
     pub shutdown_token: CancellationToken,
@@ -114,11 +115,20 @@ impl AppState {
         let http_client = build_http_client();
 
         let token = load_or_create_token(app_data_dir.as_deref());
-        let server_config = load_server_config(app_data_dir.as_deref());
+        let mut server_config = load_server_config(app_data_dir.as_deref());
+        server_config.max_concurrent_downloads = server_config
+            .max_concurrent_downloads
+            .clamp(MIN_CONCURRENT_DOWNLOADS, MAX_CONCURRENT_DOWNLOADS_LIMIT);
+        if crate::services::security::validate_discover_country(&server_config.discover_country)
+            .is_err()
+        {
+            server_config.discover_country = "ar".to_string();
+        }
+        let initial_permits = usize::from(server_config.max_concurrent_downloads);
 
         Self {
             http_client,
-            download_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_DOWNLOADS)),
+            download_semaphore: Arc::new(Mutex::new(Arc::new(Semaphore::new(initial_permits)))),
             active_downloads: Arc::new(Mutex::new(HashMap::new())),
             remote_downloads: Arc::new(Mutex::new(VecDeque::new())),
             server_token: Arc::new(Mutex::new(token)),
@@ -126,13 +136,20 @@ impl AppState {
             navidrome_scan_seq: Arc::new(AtomicU64::new(0)),
             server_running: Arc::new(AtomicBool::new(false)),
             has_tray: Arc::new(AtomicBool::new(false)),
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            #[cfg(all(not(any(target_os = "android", target_os = "ios")), not(test)))]
             tray_status_item: Arc::new(Mutex::new(None)),
             server_port: SERVER_PORT,
             shutdown_token: CancellationToken::new(),
             app_data_dir,
             resource_dir,
         }
+    }
+
+    pub fn current_download_semaphore(&self) -> Arc<Semaphore> {
+        self.download_semaphore
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| Arc::new(Semaphore::new(crate::config::MAX_CONCURRENT_DOWNLOADS)))
     }
 
     pub fn get_server_token(&self) -> String {
@@ -169,14 +186,14 @@ impl AppState {
         self.has_tray.store(value, Ordering::SeqCst);
     }
 
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(all(not(any(target_os = "android", target_os = "ios")), not(test)))]
     pub fn set_tray_status_item(&self, item: tauri::menu::MenuItem<tauri::Wry>) {
         if let Ok(mut guard) = self.tray_status_item.lock() {
             *guard = Some(item);
         }
     }
 
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(all(not(any(target_os = "android", target_os = "ios")), not(test)))]
     pub fn update_tray_status_text(&self, text: &str) {
         if let Ok(guard) = self.tray_status_item.lock() {
             if let Some(item) = guard.as_ref() {
@@ -399,6 +416,15 @@ impl AppState {
             sponsorblock_enabled: cfg.sponsorblock_enabled,
             fetch_lyrics: cfg.fetch_lyrics,
             desktop_notifications: cfg.desktop_notifications,
+            discover_country: cfg.discover_country,
+            followed_artists: cfg.followed_artists,
+            muted_artists: cfg.muted_artists,
+            max_concurrent_downloads: cfg
+                .max_concurrent_downloads
+                .clamp(MIN_CONCURRENT_DOWNLOADS, MAX_CONCURRENT_DOWNLOADS_LIMIT),
+            rate_limit: cfg.rate_limit,
+            organize_by_artist_album: cfg.organize_by_artist_album,
+            apply_replaygain: cfg.apply_replaygain,
         }
     }
 
@@ -494,16 +520,125 @@ impl AppState {
             next.desktop_notifications = desktop_notifications;
         }
 
+        if let Some(country) = patch.discover_country {
+            next.discover_country = crate::services::security::validate_discover_country(&country)?;
+        }
+
+        let prev_concurrency = next.max_concurrent_downloads;
+        if let Some(concurrency) = patch.max_concurrent_downloads {
+            next.max_concurrent_downloads =
+                concurrency.clamp(MIN_CONCURRENT_DOWNLOADS, MAX_CONCURRENT_DOWNLOADS_LIMIT);
+        }
+
+        if let Some(raw_rate_limit) = patch.rate_limit {
+            next.rate_limit = crate::services::security::validate_rate_limit(&raw_rate_limit)?;
+        }
+
+        if let Some(organize) = patch.organize_by_artist_album {
+            next.organize_by_artist_album = organize;
+        }
+
+        if let Some(replaygain) = patch.apply_replaygain {
+            next.apply_replaygain = replaygain;
+        }
+
         if let Some(dir) = self.app_data_dir.as_deref() {
             persist_server_config(dir, &next)
                 .map_err(|e| AppError::Io(format!("Error guardando server_config.json: {e}")))?;
         }
 
+        let new_concurrency = next.max_concurrent_downloads;
         if let Ok(mut guard) = self.server_config.lock() {
             *guard = next;
         }
 
+        if new_concurrency != prev_concurrency {
+            if let Ok(mut sem_guard) = self.download_semaphore.lock() {
+                *sem_guard = Arc::new(Semaphore::new(usize::from(new_concurrency)));
+            }
+        }
+
         Ok(self.server_config_view())
+    }
+
+    /// Updates `followed_artists` / `muted_artists` atomically and persists `server_config.json`.
+    pub fn update_artist_lists(
+        &self,
+        action: &str,
+        artist: &str,
+    ) -> AppResult<(Vec<String>, Vec<String>)> {
+        let clean_artist = artist
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect::<String>()
+            .trim()
+            .chars()
+            .take(120)
+            .collect::<String>()
+            .trim()
+            .to_string();
+
+        if clean_artist.is_empty() {
+            return Err(AppError::InvalidInput(
+                "El nombre del artista está vacío".to_string(),
+            ));
+        }
+
+        let norm = clean_artist.to_lowercase();
+        let mut next = self.server_config();
+
+        match action.trim().to_ascii_lowercase().as_str() {
+            "follow" => {
+                next.muted_artists.retain(|a| a.to_lowercase() != norm);
+                if !next
+                    .followed_artists
+                    .iter()
+                    .any(|a| a.to_lowercase() == norm)
+                {
+                    if next.followed_artists.len() >= 200 {
+                        return Err(AppError::InvalidInput(
+                            "Límite de artistas seguidos alcanzado (200)".to_string(),
+                        ));
+                    }
+                    next.followed_artists.push(clean_artist);
+                }
+            }
+            "unfollow" => {
+                next.followed_artists.retain(|a| a.to_lowercase() != norm);
+            }
+            "mute" => {
+                next.followed_artists.retain(|a| a.to_lowercase() != norm);
+                if !next.muted_artists.iter().any(|a| a.to_lowercase() == norm) {
+                    if next.muted_artists.len() >= 200 {
+                        return Err(AppError::InvalidInput(
+                            "Límite de artistas silenciados alcanzado (200)".to_string(),
+                        ));
+                    }
+                    next.muted_artists.push(clean_artist);
+                }
+            }
+            "unmute" => {
+                next.muted_artists.retain(|a| a.to_lowercase() != norm);
+            }
+            other => {
+                return Err(AppError::InvalidInput(format!(
+                    "Acción de artista no soportada: {other}"
+                )));
+            }
+        }
+
+        if let Some(dir) = self.app_data_dir.as_deref() {
+            persist_server_config(dir, &next)
+                .map_err(|e| AppError::Io(format!("Error guardando server_config.json: {e}")))?;
+        }
+
+        let followed = next.followed_artists.clone();
+        let muted = next.muted_artists.clone();
+        if let Ok(mut guard) = self.server_config.lock() {
+            *guard = next;
+        }
+
+        Ok((followed, muted))
     }
 }
 
@@ -555,7 +690,7 @@ fn load_server_config(app_data_dir: Option<&Path>) -> ServerConfig {
 
 /// Atomically writes a secret file inside `app_data_dir`, enforcing `0o700` on the directory
 /// and creating the temp file directly with `0o600` permissions on Unix before renaming.
-fn write_secret_file_atomic(
+pub(crate) fn write_secret_file_atomic(
     app_data_dir: &Path,
     filename: &str,
     contents: &[u8],
@@ -656,6 +791,7 @@ mod tests {
                 sponsorblock_enabled: Some(true),
                 fetch_lyrics: None,
                 desktop_notifications: None,
+                ..Default::default()
             })
             .unwrap();
 
@@ -848,5 +984,70 @@ mod tests {
         }
 
         assert!(state.find_existing_download_status("unknown").is_none());
+    }
+
+    #[test]
+    fn legacy_v05_server_config_deserializes_with_safe_v06_defaults() {
+        let legacy_json = r#"{
+            "sponsorblock_enabled": true,
+            "fetch_lyrics": true,
+            "desktop_notifications": false
+        }"#;
+        let cfg: ServerConfig = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(cfg.discover_country, "ar");
+        assert!(cfg.followed_artists.is_empty());
+        assert!(cfg.muted_artists.is_empty());
+        assert_eq!(cfg.max_concurrent_downloads, 3);
+        assert_eq!(cfg.rate_limit, None);
+        assert!(!cfg.organize_by_artist_album);
+        assert!(!cfg.apply_replaygain);
+        assert!(cfg.sponsorblock_enabled);
+        assert!(!cfg.desktop_notifications);
+    }
+
+    #[test]
+    fn tier3_config_updates_concurrency_rate_limit_and_artist_lists() {
+        let tmp = std::env::temp_dir().join(format!("snapstream_t3_cfg_{}", uuid::Uuid::new_v4()));
+        let state = AppState::new(Some(tmp.clone()), None);
+        assert_eq!(state.current_download_semaphore().available_permits(), 3);
+
+        let view = state
+            .update_server_config(ServerConfigPatch {
+                discover_country: Some("us".to_string()),
+                max_concurrent_downloads: Some(5),
+                rate_limit: Some("5m".to_string()),
+                organize_by_artist_album: Some(true),
+                apply_replaygain: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(view.discover_country, "us");
+        assert_eq!(view.max_concurrent_downloads, 5);
+        assert_eq!(view.rate_limit.as_deref(), Some("5M"));
+        assert!(view.organize_by_artist_album);
+        assert!(view.apply_replaygain);
+        assert_eq!(state.current_download_semaphore().available_permits(), 5);
+
+        assert!(state
+            .update_server_config(ServerConfigPatch {
+                rate_limit: Some("bad_rate".to_string()),
+                ..Default::default()
+            })
+            .is_err());
+
+        let (followed, muted) = state
+            .update_artist_lists("follow", "Charly García")
+            .unwrap();
+        assert_eq!(followed, vec!["Charly García".to_string()]);
+        assert!(muted.is_empty());
+        let (followed, muted) = state.update_artist_lists("mute", "charly garcía").unwrap();
+        assert!(followed.is_empty());
+        assert_eq!(muted.len(), 1);
+        let (_, muted) = state
+            .update_artist_lists("unmute", "Charly García")
+            .unwrap();
+        assert!(muted.is_empty());
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

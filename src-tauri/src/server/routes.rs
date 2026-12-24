@@ -13,12 +13,12 @@ use hyper::body::Incoming;
 use crate::config::{ALLOWED_CORS_ORIGINS, MAX_REQUEST_BODY_BYTES};
 use crate::error::AppError;
 use crate::models::{
-    PingResponse, RemoteDownloadPayload, RemoteDownloadQueued, RemoteTrackExistStatus,
-    TrackItemQuery,
+    CustomDownloadMetadata, PingResponse, RemoteDownloadPayload, RemoteDownloadQueued,
+    RemoteTrackExistStatus, TrackItemQuery,
 };
 use crate::server::rate_limit::{resolve_client_ip, AuthRateLimiter};
 use crate::services::events::ProgressSink;
-use crate::services::{downloader, library, navidrome, updater, ytdlp};
+use crate::services::{discover, downloader, library, navidrome, updater, ytdlp};
 use crate::state::{constant_time_eq, AppState};
 
 pub type HttpBody = Full<Bytes>;
@@ -286,6 +286,12 @@ pub async fn handle_request(
                 .to_string_lossy()
                 .to_string();
 
+            let custom_meta = CustomDownloadMetadata {
+                artist: payload.custom_artist,
+                title: payload.custom_title,
+                album: payload.custom_album,
+            };
+
             match downloader::spawn_download_task(
                 sink,
                 state,
@@ -297,6 +303,7 @@ pub async fn handle_request(
                 payload.quality,
                 payload.thumbnail,
                 true,
+                custom_meta,
             ) {
                 Ok(queued_id) => build_json_response(
                     StatusCode::OK,
@@ -424,6 +431,65 @@ pub async fn handle_request(
         (Method::GET, "/api/release/latest") => {
             match updater::fetch_latest_release(&state.http_client).await {
                 Ok(info) => build_json_response(StatusCode::OK, &info, cors_ref),
+                Err(e) => build_error_response(e, cors_ref),
+            }
+        }
+        (Method::GET, "/api/discover") => {
+            let country = extract_query_param(query.as_deref(), "country");
+            let force_refresh = extract_query_param(query.as_deref(), "refresh")
+                .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true"));
+            match discover::get_discover_feed(&state, country, force_refresh).await {
+                Ok(feed) => build_json_response(StatusCode::OK, &feed, cors_ref),
+                Err(e) => build_error_response(e, cors_ref),
+            }
+        }
+        (Method::GET, "/api/discover/playlist") => {
+            let Some(playlist_id) = extract_query_param(query.as_deref(), "id") else {
+                return build_error_response(
+                    AppError::InvalidInput("Falta el parámetro 'id'".to_string()),
+                    cors_ref,
+                );
+            };
+            let title = extract_query_param(query.as_deref(), "title");
+            let thumbnail = extract_query_param(query.as_deref(), "thumbnail");
+            match discover::get_discover_playlist(
+                &state.http_client,
+                &playlist_id,
+                title.as_deref(),
+                thumbnail.as_deref(),
+            )
+            .await
+            {
+                Ok(meta) => build_json_response(StatusCode::OK, &meta, cors_ref),
+                Err(e) => build_error_response(e, cors_ref),
+            }
+        }
+        (Method::POST, "/api/discover/artists") => {
+            let body_bytes = match read_body_limited(req.into_body()).await {
+                Ok(b) => b,
+                Err(e) => {
+                    return build_json_response(StatusCode::PAYLOAD_TOO_LARGE, &e, cors_ref);
+                }
+            };
+            #[derive(serde::Deserialize)]
+            struct ArtistActionPayload {
+                action: String,
+                artist: String,
+            }
+            let payload: ArtistActionPayload = match serde_json::from_slice(&body_bytes) {
+                Ok(p) => p,
+                Err(_) => {
+                    return build_error_response(
+                        AppError::InvalidInput(
+                            "JSON no válido en /api/discover/artists".to_string(),
+                        ),
+                        cors_ref,
+                    );
+                }
+            };
+            match discover::update_discover_artists(&state, &payload.action, &payload.artist).await
+            {
+                Ok(view) => build_json_response(StatusCode::OK, &view, cors_ref),
                 Err(e) => build_error_response(e, cors_ref),
             }
         }

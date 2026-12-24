@@ -34,6 +34,7 @@ export function isMusicPlatformUrl(url: string): boolean {
     lower.includes("music.youtube.com") ||
     lower.includes("open.spotify.com") ||
     lower.includes("music.apple.com") ||
+    lower.includes("deezer.com") ||
     lower.includes("soundcloud.com") ||
     lower.includes("bandcamp.com")
   );
@@ -53,6 +54,31 @@ export function formatReleaseDate(iso?: string | null): string {
     month: "short",
     day: "numeric"
   });
+}
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB"] as const;
+  let val = bytes;
+  let idx = 0;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx += 1;
+  }
+  const decimals = idx === 0 ? 0 : val >= 100 ? 0 : val >= 10 ? 1 : 2;
+  return `${val.toFixed(decimals)} ${units[idx]}`;
+}
+
+export function formatTimestampRelative(unixSec?: number | null): string {
+  if (!unixSec || !Number.isFinite(unixSec) || unixSec <= 0) return "";
+  const ms = unixSec > 1e12 ? unixSec : unixSec * 1000;
+  const diffMin = Math.floor((Date.now() - ms) / 60_000);
+  if (diffMin < 1) return "justo ahora";
+  if (diffMin < 60) return `hace ${diffMin} min`;
+  const diffHours = Math.floor(diffMin / 60);
+  if (diffHours < 24) return `hace ${diffHours} h`;
+  const date = new Date(ms);
+  return date.toLocaleDateString("es-ES", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 }
 
 export function extractErrorMessage(err: unknown): string {

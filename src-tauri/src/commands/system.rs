@@ -124,6 +124,11 @@ pub fn save_server_config(
     sponsorblock_enabled: Option<bool>,
     fetch_lyrics: Option<bool>,
     desktop_notifications: Option<bool>,
+    discover_country: Option<String>,
+    max_concurrent_downloads: Option<u8>,
+    rate_limit: Option<String>,
+    organize_by_artist_album: Option<bool>,
+    apply_replaygain: Option<bool>,
 ) -> AppResult<ServerConfigView> {
     state.update_server_config(ServerConfigPatch {
         remote_download_dir,
@@ -135,6 +140,11 @@ pub fn save_server_config(
         sponsorblock_enabled,
         fetch_lyrics,
         desktop_notifications,
+        discover_country,
+        max_concurrent_downloads,
+        rate_limit,
+        organize_by_artist_album,
+        apply_replaygain,
     })
 }
 

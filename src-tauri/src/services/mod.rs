@@ -1,4 +1,5 @@
 pub mod binaries;
+pub mod discover;
 pub mod downloader;
 pub mod events;
 pub mod library;
@@ -9,4 +10,5 @@ pub mod navidrome;
 pub mod remote_client;
 pub mod security;
 pub mod updater;
+pub mod watchlist;
 pub mod ytdlp;

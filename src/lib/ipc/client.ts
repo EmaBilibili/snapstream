@@ -2,8 +2,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
 import type {
+  ArtistPreferencesView,
+  CleanLibraryResult,
+  DiscoverArtistAction,
+  DiscoverFeed,
   DownloadProgressEvent,
   EnvironmentInfo,
+  LibraryHygieneReport,
   MediaMetadata,
   NavidromeScanResult,
   PingResponse,
@@ -19,6 +24,8 @@ import type {
   StartDownloadArgs,
   TrackExistStatus,
   TrackQuery,
+  WatchlistItem,
+  WatchlistSyncResult,
   YtdlpUpdateResult
 } from "$lib/types";
 import { extractErrorMessage } from "$lib/utils/format";
@@ -80,7 +87,7 @@ export function searchMusic(query: string): Promise<SearchResult[]> {
 
 /** 6. Start a local download job */
 export function startDownload(args: StartDownloadArgs): Promise<string> {
-  return call<string>("start_download", {
+  const payload: Record<string, unknown> = {
     id: args.id,
     url: args.url,
     title: args.title,
@@ -88,7 +95,17 @@ export function startDownload(args: StartDownloadArgs): Promise<string> {
     mode: args.mode,
     quality: args.quality,
     thumbnailUrl: args.thumbnailUrl
-  });
+  };
+  if (args.customArtist !== undefined && args.customArtist.trim()) {
+    payload.customArtist = args.customArtist.trim();
+  }
+  if (args.customTitle !== undefined && args.customTitle.trim()) {
+    payload.customTitle = args.customTitle.trim();
+  }
+  if (args.customAlbum !== undefined && args.customAlbum.trim()) {
+    payload.customAlbum = args.customAlbum.trim();
+  }
+  return call<string>("start_download", payload);
 }
 
 /** 7. Cancel an active local download job */
@@ -222,6 +239,15 @@ export function saveServerConfig(args: SaveServerConfigArgs): Promise<ServerConf
   if (args.desktopNotifications !== undefined) {
     payload.desktopNotifications = args.desktopNotifications;
   }
+  if (args.discoverCountry !== undefined) payload.discoverCountry = args.discoverCountry;
+  if (args.maxConcurrentDownloads !== undefined) {
+    payload.maxConcurrentDownloads = args.maxConcurrentDownloads;
+  }
+  if (args.rateLimit !== undefined) payload.rateLimit = args.rateLimit;
+  if (args.organizeByArtistAlbum !== undefined) {
+    payload.organizeByArtistAlbum = args.organizeByArtistAlbum;
+  }
+  if (args.applyReplaygain !== undefined) payload.applyReplaygain = args.applyReplaygain;
   return call<ServerConfigView>("save_server_config", payload);
 }
 
@@ -250,6 +276,126 @@ export function installFfmpeg(): Promise<string> {
   return call<string>("install_ffmpeg");
 }
 
+/** 27. Fetch local Discover / Radar feed (country charts, global hits, famous playlists, radar) */
+export function getDiscoverFeed(options?: {
+  country?: string;
+  forceRefresh?: boolean;
+}): Promise<DiscoverFeed> {
+  const args: Record<string, unknown> = {};
+  if (options?.country) args.country = options.country;
+  if (options?.forceRefresh !== undefined) args.forceRefresh = options.forceRefresh;
+  return call<DiscoverFeed>("get_discover_feed", args);
+}
+
+/** 28. Load a Deezer Discover playlist as inspectable MediaMetadata */
+export function getDiscoverPlaylist(args: {
+  playlistId: string;
+  title?: string;
+  thumbnail?: string;
+}): Promise<MediaMetadata> {
+  const payload: Record<string, unknown> = { playlistId: args.playlistId };
+  if (args.title) payload.title = args.title;
+  if (args.thumbnail) payload.thumbnail = args.thumbnail;
+  return call<MediaMetadata>("get_discover_playlist", payload);
+}
+
+/** 29. Follow, unfollow, mute, or unmute a Radar artist locally */
+export function updateDiscoverArtists(
+  action: DiscoverArtistAction,
+  artist: string
+): Promise<ArtistPreferencesView> {
+  return call<ArtistPreferencesView>("update_discover_artists", { action, artist });
+}
+
+/** 30. Fetch Discover / Radar feed via remote SnapStream PC (with PC library Radar) */
+export function remoteGetDiscoverFeed(
+  pcIp: string,
+  options?: { token?: string; country?: string; forceRefresh?: boolean }
+): Promise<DiscoverFeed> {
+  const args: Record<string, unknown> = { pcIp };
+  if (options?.token && options.token.trim()) args.token = options.token.trim();
+  if (options?.country) args.country = options.country;
+  if (options?.forceRefresh !== undefined) args.forceRefresh = options.forceRefresh;
+  return call<DiscoverFeed>("remote_get_discover_feed", args);
+}
+
+/** 31. Load a Deezer Discover playlist through a remote SnapStream PC */
+export function remoteGetDiscoverPlaylist(
+  pcIp: string,
+  args: { playlistId: string; title?: string; thumbnail?: string; token?: string }
+): Promise<MediaMetadata> {
+  const payload: Record<string, unknown> = { pcIp, playlistId: args.playlistId };
+  if (args.token && args.token.trim()) payload.token = args.token.trim();
+  if (args.title) payload.title = args.title;
+  if (args.thumbnail) payload.thumbnail = args.thumbnail;
+  return call<MediaMetadata>("remote_get_discover_playlist", payload);
+}
+
+/** 32. Follow, unfollow, mute, or unmute a Radar artist on a remote SnapStream PC */
+export function remoteUpdateDiscoverArtists(
+  pcIp: string,
+  action: DiscoverArtistAction,
+  artist: string,
+  token?: string
+): Promise<ArtistPreferencesView> {
+  const payload: Record<string, unknown> = { pcIp, action, artist };
+  if (token && token.trim()) payload.token = token.trim();
+  return call<ArtistPreferencesView>("remote_update_discover_artists", payload);
+}
+
+/** 33. Scan library for leftover artifacts and duplicate audio formats (.m3u8 protected) */
+export function scanLibraryHygiene(targetDir?: string): Promise<LibraryHygieneReport> {
+  const payload: Record<string, unknown> = {};
+  if (targetDir && targetDir.trim()) payload.targetDir = targetDir.trim();
+  return call<LibraryHygieneReport>("scan_library_hygiene", payload);
+}
+
+/** 34. Clean selected leftover artifacts / duplicates from library */
+export function cleanLibraryItems(
+  paths: string[],
+  targetDir?: string
+): Promise<CleanLibraryResult> {
+  const payload: Record<string, unknown> = { paths };
+  if (targetDir && targetDir.trim()) payload.targetDir = targetDir.trim();
+  return call<CleanLibraryResult>("clean_library_items", payload);
+}
+
+/** 35. List monitored playlist Watchlist entries */
+export function listWatchlist(): Promise<WatchlistItem[]> {
+  return call<WatchlistItem[]>("list_watchlist");
+}
+
+/** 36. Add a playlist to the monitored Watchlist */
+export function addWatchlistItem(args: {
+  url: string;
+  title?: string;
+  format?: string;
+  intervalHours?: number;
+}): Promise<WatchlistItem> {
+  const payload: Record<string, unknown> = { url: args.url };
+  if (args.title && args.title.trim()) payload.title = args.title.trim();
+  if (args.format && args.format.trim()) payload.format = args.format.trim();
+  if (typeof args.intervalHours === "number" && Number.isFinite(args.intervalHours)) {
+    payload.intervalHours = Math.round(args.intervalHours);
+  }
+  return call<WatchlistItem>("add_watchlist_item", payload);
+}
+
+/** 37. Remove a playlist from the Watchlist */
+export function removeWatchlistItem(id: string): Promise<boolean> {
+  return call<boolean>("remove_watchlist_item", { id });
+}
+
+/** 38. Enable or disable a Watchlist playlist */
+export function toggleWatchlistItem(id: string, enabled: boolean): Promise<WatchlistItem> {
+  return call<WatchlistItem>("toggle_watchlist_item", { id, enabled });
+}
+
+/** 39. Trigger an immediate sync check for a Watchlist playlist */
+export function syncWatchlistItem(id: string): Promise<WatchlistSyncResult> {
+  return call<WatchlistSyncResult>("sync_watchlist_item", { id });
+}
+
 /** Event subscription: local download progress stream */
 export function listenDownloadProgress(
   handler: (event: DownloadProgressEvent) => void
@@ -273,7 +419,7 @@ export async function getAppVersion(): Promise<string> {
   try {
     return await getVersion();
   } catch {
-    return "0.5.0";
+    return "0.6.0";
   }
 }
 

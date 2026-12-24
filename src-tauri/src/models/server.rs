@@ -50,6 +50,14 @@ fn default_true() -> bool {
     true
 }
 
+fn default_discover_country() -> String {
+    "ar".to_string()
+}
+
+fn default_max_concurrent_downloads() -> u8 {
+    3
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerConfig {
     #[serde(default)]
@@ -70,6 +78,20 @@ pub struct ServerConfig {
     pub fetch_lyrics: bool,
     #[serde(default = "default_true")]
     pub desktop_notifications: bool,
+    #[serde(default = "default_discover_country")]
+    pub discover_country: String,
+    #[serde(default)]
+    pub followed_artists: Vec<String>,
+    #[serde(default)]
+    pub muted_artists: Vec<String>,
+    #[serde(default = "default_max_concurrent_downloads")]
+    pub max_concurrent_downloads: u8,
+    #[serde(default)]
+    pub rate_limit: Option<String>,
+    #[serde(default)]
+    pub organize_by_artist_album: bool,
+    #[serde(default)]
+    pub apply_replaygain: bool,
 }
 
 impl Default for ServerConfig {
@@ -84,6 +106,13 @@ impl Default for ServerConfig {
             sponsorblock_enabled: false,
             fetch_lyrics: true,
             desktop_notifications: true,
+            discover_country: default_discover_country(),
+            followed_artists: Vec::new(),
+            muted_artists: Vec::new(),
+            max_concurrent_downloads: default_max_concurrent_downloads(),
+            rate_limit: None,
+            organize_by_artist_album: false,
+            apply_replaygain: false,
         }
     }
 }
@@ -102,6 +131,13 @@ pub struct ServerConfigView {
     pub sponsorblock_enabled: bool,
     pub fetch_lyrics: bool,
     pub desktop_notifications: bool,
+    pub discover_country: String,
+    pub followed_artists: Vec<String>,
+    pub muted_artists: Vec<String>,
+    pub max_concurrent_downloads: u8,
+    pub rate_limit: Option<String>,
+    pub organize_by_artist_album: bool,
+    pub apply_replaygain: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -124,6 +160,16 @@ pub struct ServerConfigPatch {
     pub fetch_lyrics: Option<bool>,
     #[serde(default)]
     pub desktop_notifications: Option<bool>,
+    #[serde(default)]
+    pub discover_country: Option<String>,
+    #[serde(default)]
+    pub max_concurrent_downloads: Option<u8>,
+    #[serde(default)]
+    pub rate_limit: Option<String>,
+    #[serde(default)]
+    pub organize_by_artist_album: Option<bool>,
+    #[serde(default)]
+    pub apply_replaygain: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

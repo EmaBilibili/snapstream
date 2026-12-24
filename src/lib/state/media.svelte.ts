@@ -7,6 +7,7 @@ import {
   searchRemoteMusic
 } from "$lib/ipc/client";
 import type {
+  CustomMetadata,
   DownloadMode,
   LibraryEntryState,
   MediaMetadata,
@@ -95,6 +96,11 @@ class MediaStore {
   batchSent = $state(0);
   batchTotal = $state(0);
   private cancelBatchFlag = false;
+
+  // Pre-download single audio metadata overrides
+  customArtist = $state("");
+  customTitle = $state("");
+  customAlbum = $state("");
 
   private inspectSeq = 0;
   private searchSeq = 0;
@@ -197,6 +203,57 @@ class MediaStore {
     }
   }
 
+  hasCustomMetadataChanges = $derived.by(() => {
+    const preview = this.currentPreview;
+    if (!preview || preview.is_playlist || preview.is_direct_image) return false;
+    const defaultArtist = (preview.uploader ?? "").trim();
+    const defaultTitle = (preview.title ?? "").trim();
+    return (
+      this.customArtist.trim() !== defaultArtist ||
+      this.customTitle.trim() !== defaultTitle ||
+      this.customAlbum.trim().length > 0
+    );
+  });
+
+  resetCustomMetadata(preview: MediaMetadata | null = this.currentPreview): void {
+    if (!preview || preview.is_playlist || preview.is_direct_image) {
+      this.customArtist = "";
+      this.customTitle = "";
+      this.customAlbum = "";
+      return;
+    }
+    this.customArtist = preview.uploader ?? "";
+    this.customTitle = preview.title ?? "";
+    this.customAlbum = "";
+  }
+
+  getEffectiveCustomMetadata(): CustomMetadata | undefined {
+    const preview = this.currentPreview;
+    if (
+      this.selectedMode !== "audio" ||
+      !preview ||
+      preview.is_playlist ||
+      preview.is_direct_image
+    ) {
+      return undefined;
+    }
+    const defaultArtist = (preview.uploader ?? "").trim();
+    const defaultTitle = (preview.title ?? "").trim();
+    const artist = this.customArtist.trim();
+    const title = this.customTitle.trim();
+    const album = this.customAlbum.trim();
+
+    const overrides: CustomMetadata = {};
+    if (artist && artist !== defaultArtist) overrides.artist = artist;
+    if (title && title !== defaultTitle) overrides.title = title;
+    if (album) overrides.album = album;
+
+    if (!overrides.artist && !overrides.title && !overrides.album) {
+      return undefined;
+    }
+    return overrides;
+  }
+
   clearUrl(): void {
     this.inspectSeq += 1;
     this.librarySeq += 1;
@@ -208,6 +265,28 @@ class MediaStore {
     this.playlistFilter = "";
     this.selectedTrackKeys = [];
     this.existingMap = {};
+    this.resetCustomMetadata(null);
+  }
+
+  loadExternalPlaylist(metadata: MediaMetadata, sourceUrl = ""): void {
+    this.inspectSeq += 1;
+    this.librarySeq += 1;
+    this.urlInput = sourceUrl || metadata.title;
+    this.currentPreview = metadata;
+    this.inspectError = "";
+    this.isLoadingInfo = false;
+    this.playlistFilter = "";
+    this.existingMap = {};
+    this.resetCustomMetadata(null);
+    this.setMode("audio");
+    if (metadata.is_playlist && metadata.entries.length > 0) {
+      this.selectedTrackKeys = metadata.entries.map((entry) => entryKey(entry));
+      this.showPlaylistDrawer = true;
+      void this.checkLibraryForPlaylist(metadata.entries);
+    } else {
+      this.selectedTrackKeys = [];
+      this.showPlaylistDrawer = false;
+    }
   }
 
   clearSearch(): void {
@@ -251,7 +330,8 @@ class MediaStore {
   }
 
   async inspectUrl(
-    overrideUrl?: string
+    overrideUrl?: string,
+    options?: { openDrawer?: boolean }
   ): Promise<"inspected" | "redirect-search" | "empty" | "error"> {
     if (overrideUrl !== undefined) {
       this.urlInput = overrideUrl;
@@ -276,6 +356,7 @@ class MediaStore {
     this.playlistFilter = "";
     this.selectedTrackKeys = [];
     this.existingMap = {};
+    this.resetCustomMetadata(null);
     this.isLoadingInfo = true;
 
     try {
@@ -296,6 +377,7 @@ class MediaStore {
       if (reqId !== this.inspectSeq) return "inspected";
 
       this.currentPreview = data;
+      this.resetCustomMetadata(data);
       if (data.is_direct_image || isLikelyImageUrl(raw)) {
         this.setMode("image");
       } else if (isMusicPlatformUrl(raw)) {
@@ -304,6 +386,9 @@ class MediaStore {
 
       if (data.is_playlist && data.entries.length > 0) {
         this.selectedTrackKeys = data.entries.map((entry) => entryKey(entry));
+        if (options?.openDrawer) {
+          this.showPlaylistDrawer = true;
+        }
         void this.checkLibraryForPlaylist(data.entries);
       } else if (!data.is_playlist) {
         void this.checkLibrary([{ id: raw, title: data.title, uploader: data.uploader }]);
@@ -461,28 +546,19 @@ class MediaStore {
       return;
     }
 
-    const title = this.currentPreview?.title || "Recurso multimedia";
+    const customMetadata = this.getEffectiveCustomMetadata();
+    const title = customMetadata?.title || this.currentPreview?.title || "Recurso multimedia";
     const thumbnail = this.currentPreview?.thumbnail ?? null;
 
-    if (settings.downloadTarget === "remote") {
-      const res = await downloads.startRemote({
-        url: raw,
-        title,
-        thumbnail,
-        mode: this.selectedMode,
-        quality: this.selectedQuality
-      });
-      if (res.needsConfig) onNeedsRemoteConfig();
-      return;
-    }
-
-    await downloads.startLocal({
+    const res = await downloads.enqueueDownload({
       url: raw,
       title,
       thumbnail,
       mode: this.selectedMode,
-      quality: this.selectedQuality
+      quality: this.selectedQuality,
+      customMetadata
     });
+    if (res.needsConfig) onNeedsRemoteConfig();
   }
 
   async dispatchPlaylistBatch(

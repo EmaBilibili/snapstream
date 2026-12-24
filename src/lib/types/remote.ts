@@ -19,6 +19,13 @@ export interface ServerConfigView {
   sponsorblock_enabled: boolean;
   fetch_lyrics: boolean;
   desktop_notifications: boolean;
+  discover_country: string;
+  followed_artists: string[];
+  muted_artists: string[];
+  max_concurrent_downloads: number;
+  rate_limit: string | null;
+  organize_by_artist_album: boolean;
+  apply_replaygain: boolean;
 }
 
 export interface SaveServerConfigArgs {
@@ -31,6 +38,11 @@ export interface SaveServerConfigArgs {
   sponsorblockEnabled?: boolean;
   fetchLyrics?: boolean;
   desktopNotifications?: boolean;
+  discoverCountry?: string;
+  maxConcurrentDownloads?: number;
+  rateLimit?: string | null;
+  organizeByArtistAlbum?: boolean;
+  applyReplaygain?: boolean;
 }
 
 export interface NavidromeScanResult {
@@ -69,6 +81,9 @@ export interface RemoteDownloadPayload {
   mode: DownloadMode;
   quality: string;
   thumbnail: string | null;
+  custom_artist?: string | null;
+  custom_title?: string | null;
+  custom_album?: string | null;
 }
 
 export interface RemoteDownloadAccepted {

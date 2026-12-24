@@ -1,3 +1,5 @@
+import type { CustomMetadata } from "./discover";
+
 export type DownloadMode = "video" | "audio" | "image";
 
 export type DownloadStatus =
@@ -30,6 +32,7 @@ export interface DownloadItem {
   filename?: string;
   errorMsg?: string;
   skippedReason?: string;
+  customMetadata?: CustomMetadata;
   createdAt: number;
 }
 
@@ -53,6 +56,9 @@ export interface StartDownloadArgs {
   mode: DownloadMode;
   quality: string;
   thumbnailUrl: string | null;
+  customArtist?: string;
+  customTitle?: string;
+  customAlbum?: string;
 }
 
 export type QueueFilter = "all" | "active" | "completed" | "errors";

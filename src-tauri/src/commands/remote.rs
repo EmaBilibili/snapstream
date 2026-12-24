@@ -2,8 +2,9 @@ use tauri::State;
 
 use crate::error::AppResult;
 use crate::models::{
-    MediaMetadata, PingResponse, RemoteDownloadPayload, RemoteDownloadQueued, RemoteDownloadStatus,
-    RemoteTrackExistStatus, SearchResult, TrackItemQuery,
+    ArtistPreferencesView, DiscoverFeed, MediaMetadata, PingResponse, RemoteDownloadPayload,
+    RemoteDownloadQueued, RemoteDownloadStatus, RemoteTrackExistStatus, SearchResult,
+    TrackItemQuery,
 };
 use crate::services::remote_client;
 use crate::state::AppState;
@@ -76,4 +77,60 @@ pub async fn check_remote_tracks_exist(
 ) -> AppResult<Vec<RemoteTrackExistStatus>> {
     remote_client::check_remote_tracks_exist(&state.http_client, &pc_ip, token.as_deref(), tracks)
         .await
+}
+
+#[tauri::command]
+pub async fn remote_get_discover_feed(
+    state: State<'_, AppState>,
+    pc_ip: String,
+    token: Option<String>,
+    country: Option<String>,
+    force_refresh: Option<bool>,
+) -> AppResult<DiscoverFeed> {
+    remote_client::remote_get_discover_feed(
+        &state.http_client,
+        &pc_ip,
+        token.as_deref(),
+        country.as_deref(),
+        force_refresh.unwrap_or(false),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn remote_get_discover_playlist(
+    state: State<'_, AppState>,
+    pc_ip: String,
+    token: Option<String>,
+    playlist_id: String,
+    title: Option<String>,
+    thumbnail: Option<String>,
+) -> AppResult<MediaMetadata> {
+    remote_client::remote_get_discover_playlist(
+        &state.http_client,
+        &pc_ip,
+        token.as_deref(),
+        &playlist_id,
+        title.as_deref(),
+        thumbnail.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn remote_update_discover_artists(
+    state: State<'_, AppState>,
+    pc_ip: String,
+    token: Option<String>,
+    action: String,
+    artist: String,
+) -> AppResult<ArtistPreferencesView> {
+    remote_client::remote_update_discover_artists(
+        &state.http_client,
+        &pc_ip,
+        token.as_deref(),
+        &action,
+        &artist,
+    )
+    .await
 }

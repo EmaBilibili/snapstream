@@ -1,18 +1,22 @@
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::config::MAX_IMAGE_BYTES;
+use tokio::process::Command;
+
+use crate::config::{MAX_IMAGE_BYTES, RSGAIN_TIMEOUT_SECS};
 use crate::error::{AppError, AppResult};
-use crate::models::{DownloadProgress, RemoteDownloadStatus};
+use crate::models::{CustomDownloadMetadata, DownloadProgress, RemoteDownloadStatus};
+use crate::platform::process::{configure_tokio_command, kill_process_tree, JobObjectGuard};
 use crate::platform::shell::resolve_output_dir;
 use crate::services::events::ProgressSink;
 use crate::services::lyrics;
 use crate::services::music_resolver;
 use crate::services::security::{
-    normalize_social_url, resolve_and_validate_public_url, sanitize_filename_segment,
-    validate_download_target, validate_public_http_url,
+    normalize_social_url, resolve_and_validate_public_url, sanitize_custom_metadata_field,
+    sanitize_filename_segment, validate_download_target, validate_public_http_url,
 };
 use crate::services::ytdlp::{run_ytdlp_download, search_music};
 use crate::state::{ActiveDownloadHandle, AppState};
@@ -29,6 +33,7 @@ pub fn spawn_download_task(
     quality: String,
     thumbnail_url: Option<String>,
     track_in_remote: bool,
+    custom_metadata: CustomDownloadMetadata,
 ) -> AppResult<String> {
     let trimmed_id = id.trim().to_string();
     if trimmed_id.is_empty() {
@@ -122,7 +127,7 @@ pub fn spawn_download_task(
                 sink.refresh_tray(&state);
                 return;
             }
-            p = state.download_semaphore.clone().acquire_owned() => {
+            p = state.current_download_semaphore().acquire_owned() => {
                 match p {
                     Ok(permit) => permit,
                     Err(_) => {
@@ -202,6 +207,19 @@ pub fn spawn_download_task(
             }
         }
 
+        let sanitized_custom = CustomDownloadMetadata {
+            artist: sanitize_custom_metadata_field(custom_metadata.artist.as_deref()),
+            title: sanitize_custom_metadata_field(custom_metadata.title.as_deref()),
+            album: sanitize_custom_metadata_field(custom_metadata.album.as_deref()),
+        };
+
+        if let Some(ref ca) = sanitized_custom.artist {
+            resolved_artist = Some(ca.clone());
+        }
+        if let Some(ref ct) = sanitized_custom.title {
+            resolved_title = Some(ct.clone());
+        }
+
         let display_title = match (&resolved_artist, &resolved_title) {
             (Some(a), Some(t))
                 if !a.is_empty() && !t.to_lowercase().contains(&a.to_lowercase()) =>
@@ -231,6 +249,7 @@ pub fn spawn_download_task(
                 resolved_dir,
                 normalized_mode,
                 quality,
+                sanitized_custom,
                 handle.clone(),
                 &mut emit_progress,
             )
@@ -242,11 +261,15 @@ pub fn spawn_download_task(
         sink.refresh_tray(&state);
 
         if finished_audio.load(Ordering::SeqCst) {
-            if state.server_config().fetch_lyrics {
-                let audio_path = finished_audio_path.lock().ok().and_then(|g| g.clone());
-                if let Some(path_str) = audio_path {
-                    let path = Path::new(&path_str);
-                    if path.is_file() {
+            let cfg = state.server_config();
+            let audio_path = finished_audio_path.lock().ok().and_then(|g| g.clone());
+            if let Some(path_str) = audio_path {
+                let path = Path::new(&path_str);
+                if path.is_file() {
+                    if cfg.apply_replaygain {
+                        apply_replaygain_if_available(path).await;
+                    }
+                    if cfg.fetch_lyrics {
                         let _ = lyrics::fetch_and_save_lrc(
                             &state.http_client,
                             path,
@@ -448,4 +471,40 @@ async fn download_image<F>(
         out_path.to_string_lossy().to_string(),
         Some(filename),
     ));
+}
+
+/// Runs `rsgain custom -s i <path>` with a strict 15-second timeout if `rsgain` is installed.
+/// Strictly non-fatal: if `rsgain` is absent, fails, or times out, the completed download is untouched.
+async fn apply_replaygain_if_available(audio_path: &Path) {
+    let Ok(rsgain_bin) = which::which("rsgain") else {
+        return;
+    };
+    let canonical = std::fs::canonicalize(audio_path).unwrap_or_else(|_| audio_path.to_path_buf());
+    if canonical.to_str().is_some_and(|s| s.starts_with('-')) {
+        return;
+    }
+
+    let mut cmd = Command::new(rsgain_bin);
+    cmd.args(["custom", "-s", "i"])
+        .arg(&canonical)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    configure_tokio_command(&mut cmd);
+
+    let Ok(mut child) = cmd.spawn() else {
+        return;
+    };
+    let pid = child.id();
+    let _job = pid.and_then(JobObjectGuard::assign_pid);
+
+    if tokio::time::timeout(Duration::from_secs(RSGAIN_TIMEOUT_SECS), child.wait())
+        .await
+        .is_err()
+    {
+        if let Some(p) = pid {
+            kill_process_tree(p);
+        }
+        let _ = child.kill().await;
+    }
 }

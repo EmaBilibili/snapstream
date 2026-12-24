@@ -1,7 +1,7 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use url::{Host, Url};
 
-use crate::config::ALLOWED_AUDIO_FORMATS;
+use crate::config::{ALLOWED_AUDIO_FORMATS, ALLOWED_DISCOVER_COUNTRIES};
 use crate::error::{AppError, AppResult};
 
 /// Normalizes social/media URLs safely using `url::Url`.
@@ -304,6 +304,89 @@ pub fn sanitize_filename_segment(raw: &str) -> String {
     }
 }
 
+/// Validates a `yt-dlp --limit-rate` value (`^[0-9]{1,5}[KMGkmg]?$`).
+/// Empty/whitespace returns `Ok(None)`. Rejects `0` or malformed values cleanly.
+pub fn validate_rate_limit(raw: &str) -> AppResult<Option<String>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+
+    let bytes = trimmed.as_bytes();
+    let last = *bytes.last().unwrap_or(&0);
+    let (digits, suffix) = if matches!(last, b'K' | b'M' | b'G' | b'k' | b'm' | b'g') {
+        (
+            &trimmed[..trimmed.len() - 1],
+            Some(last.to_ascii_uppercase() as char),
+        )
+    } else {
+        (trimmed, None)
+    };
+
+    if digits.is_empty() || digits.len() > 5 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(AppError::InvalidInput(
+            "Límite de velocidad inválido. Usa formato como 500K, 5M o 100000.".to_string(),
+        ));
+    }
+
+    let numeric: u32 = digits.parse().unwrap_or(0);
+    if numeric == 0 {
+        return Err(AppError::InvalidInput(
+            "El límite de velocidad debe ser mayor a 0.".to_string(),
+        ));
+    }
+
+    let normalized = match suffix {
+        Some(s) => format!("{numeric}{s}"),
+        None => numeric.to_string(),
+    };
+    Ok(Some(normalized))
+}
+
+/// Validates a Discover country code against the supported allowlist (`ar`, `us`, `es`, `mx`, `co`, `cl`, `br`, `gb`).
+pub fn validate_discover_country(raw: &str) -> AppResult<String> {
+    let lower = raw.trim().to_ascii_lowercase();
+    if ALLOWED_DISCOVER_COUNTRIES.contains(&lower.as_str()) {
+        Ok(lower)
+    } else {
+        Err(AppError::InvalidInput(format!(
+            "País no soportado para Descubrir: {raw}"
+        )))
+    }
+}
+
+/// Validates a Deezer numeric resource ID (strictly ASCII digits, 1..=24 chars).
+pub fn validate_numeric_id(raw: &str, label: &str) -> AppResult<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 24 || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(AppError::InvalidInput(format!(
+            "Identificador de {label} no válido"
+        )));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Sanitizes an optional custom metadata field (`custom_artist`, `custom_title`, `custom_album`):
+/// strips `\r`, `\n`, `\0` and control chars, trims whitespace, and enforces <= 180 chars.
+pub fn sanitize_custom_metadata_field(raw: Option<&str>) -> Option<String> {
+    let input = raw?;
+    let cleaned: String = input
+        .chars()
+        .filter(|c| !matches!(c, '\r' | '\n' | '\0') && !c.is_control())
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let limited: String = trimmed.chars().take(180).collect();
+    let final_trimmed = limited.trim();
+    if final_trimmed.is_empty() {
+        None
+    } else {
+        Some(final_trimmed.to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -385,5 +468,61 @@ mod tests {
         assert!(validate_download_target("ytmsearch1:bad\nquery").is_err());
         assert!(validate_download_target("file:///etc/passwd").is_err());
         assert!(validate_download_target("--exec").is_err());
+    }
+
+    #[test]
+    fn validates_rate_limit_strictly() {
+        assert_eq!(validate_rate_limit("").unwrap(), None);
+        assert_eq!(validate_rate_limit("   ").unwrap(), None);
+        assert_eq!(
+            validate_rate_limit("500k").unwrap().as_deref(),
+            Some("500K")
+        );
+        assert_eq!(validate_rate_limit("5M").unwrap().as_deref(), Some("5M"));
+        assert_eq!(validate_rate_limit("2g").unwrap().as_deref(), Some("2G"));
+        assert_eq!(
+            validate_rate_limit("50000").unwrap().as_deref(),
+            Some("50000")
+        );
+
+        assert!(validate_rate_limit("0").is_err());
+        assert!(validate_rate_limit("0M").is_err());
+        assert!(validate_rate_limit("5T").is_err());
+        assert!(validate_rate_limit("123456M").is_err());
+        assert!(validate_rate_limit("-5M").is_err());
+        assert!(validate_rate_limit("5M;id").is_err());
+        assert!(validate_rate_limit("abc").is_err());
+    }
+
+    #[test]
+    fn sanitizes_custom_metadata_fields() {
+        assert_eq!(
+            sanitize_custom_metadata_field(Some("  Daft\r\nPunk\0  ")).as_deref(),
+            Some("DaftPunk")
+        );
+        assert_eq!(sanitize_custom_metadata_field(Some("   \n\r\0  ")), None);
+        assert_eq!(sanitize_custom_metadata_field(None), None);
+
+        let long = "a".repeat(250);
+        assert_eq!(
+            sanitize_custom_metadata_field(Some(&long)).unwrap().len(),
+            180
+        );
+    }
+
+    #[test]
+    fn validates_discover_country_and_numeric_id() {
+        assert_eq!(validate_discover_country("AR").unwrap(), "ar");
+        assert_eq!(validate_discover_country("us").unwrap(), "us");
+        assert!(validate_discover_country("xx").is_err());
+        assert!(validate_discover_country("../etc").is_err());
+
+        assert_eq!(
+            validate_numeric_id("3155776842", "playlist").unwrap(),
+            "3155776842"
+        );
+        assert!(validate_numeric_id("abc123", "playlist").is_err());
+        assert!(validate_numeric_id("123/../../etc", "playlist").is_err());
+        assert!(validate_numeric_id("", "playlist").is_err());
     }
 }

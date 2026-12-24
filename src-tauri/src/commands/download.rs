@@ -3,7 +3,7 @@ use std::sync::Arc;
 use tauri::{AppHandle, State};
 
 use crate::error::AppResult;
-use crate::models::RemoteDownloadStatus;
+use crate::models::{CustomDownloadMetadata, RemoteDownloadStatus};
 use crate::services::downloader;
 use crate::services::events::{ProgressSink, TauriProgressSink};
 use crate::state::AppState;
@@ -20,8 +20,16 @@ pub async fn start_download(
     mode: String,
     quality: String,
     thumbnail_url: Option<String>,
+    custom_artist: Option<String>,
+    custom_title: Option<String>,
+    custom_album: Option<String>,
 ) -> AppResult<String> {
     let sink: Arc<dyn ProgressSink> = Arc::new(TauriProgressSink::new(app));
+    let custom_metadata = CustomDownloadMetadata {
+        artist: custom_artist,
+        title: custom_title,
+        album: custom_album,
+    };
     downloader::spawn_download_task(
         sink,
         state.inner().clone(),
@@ -33,6 +41,7 @@ pub async fn start_download(
         quality,
         thumbnail_url,
         false,
+        custom_metadata,
     )
 }
 

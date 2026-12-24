@@ -11,7 +11,9 @@ use crate::config::{
     YTDLP_INFO_TIMEOUT_SECS, YTDLP_SEARCH_TIMEOUT_SECS,
 };
 use crate::error::{AppError, AppResult};
-use crate::models::{DownloadProgress, MediaMetadata, PlaylistEntry, SearchResult};
+use crate::models::{
+    CustomDownloadMetadata, DownloadProgress, MediaMetadata, PlaylistEntry, SearchResult,
+};
 use crate::platform::process::{configure_tokio_command, kill_process_tree, JobObjectGuard};
 use crate::services::binaries::{
     find_ffmpeg, find_ytdlp, get_browser_cookie_arg, has_node_runtime,
@@ -19,7 +21,8 @@ use crate::services::binaries::{
 use crate::services::metadata::extract_og_metadata;
 use crate::services::security::{
     is_explicit_playlist_url, is_private_youtube_playlist, is_youtube_host, normalize_social_url,
-    validate_audio_format, validate_media_url,
+    sanitize_custom_metadata_field, sanitize_filename_segment, validate_audio_format,
+    validate_media_url, validate_rate_limit,
 };
 use crate::state::{ActiveDownloadHandle, AppState};
 
@@ -671,6 +674,26 @@ pub fn cleanup_job_artifacts(output_dir: &Path, started_at: SystemTime) {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct DownloadOptions {
+    pub sponsorblock_enabled: bool,
+    pub rate_limit: Option<String>,
+    pub organize_by_artist_album: bool,
+    pub custom_metadata: CustomDownloadMetadata,
+}
+
+fn escape_ytdlp_template_literal(s: &str) -> String {
+    s.replace('%', "%%")
+}
+
+fn escape_ytdlp_parse_metadata_from(s: &str) -> String {
+    // Prefix with `%(snapstream_lit|)s` (evaluates to empty string) so single-word ASCII
+    // literals like "Duki" or "Bocanada" are never rewritten by `MetadataParserPP.field_to_template`
+    // into `%(Duki)s` -> "NA". Only `:` and `%` need escaping in yt-dlp's FROM template.
+    let escaped = s.replace('%', "%%").replace(':', r"\:");
+    format!("%(snapstream_lit|)s{escaped}")
+}
+
 pub fn build_download_args(
     target_url: &str,
     output_dir: &Path,
@@ -680,12 +703,81 @@ pub fn build_download_args(
     ffmpeg_path: Option<&Path>,
     sponsorblock_enabled: bool,
 ) -> Vec<String> {
-    let template_name = if mode == "audio" {
-        "%(artist,uploader)s - %(title)s.%(ext)s"
+    build_download_args_with_options(
+        target_url,
+        output_dir,
+        mode,
+        quality,
+        audio_format,
+        ffmpeg_path,
+        &DownloadOptions {
+            sponsorblock_enabled,
+            ..Default::default()
+        },
+    )
+}
+
+pub fn build_download_args_with_options(
+    target_url: &str,
+    output_dir: &Path,
+    mode: &str,
+    quality: &str,
+    audio_format: Option<&str>,
+    ffmpeg_path: Option<&Path>,
+    options: &DownloadOptions,
+) -> Vec<String> {
+    let custom_artist = sanitize_custom_metadata_field(options.custom_metadata.artist.as_deref());
+    let custom_title = sanitize_custom_metadata_field(options.custom_metadata.title.as_deref());
+    let custom_album = sanitize_custom_metadata_field(options.custom_metadata.album.as_deref());
+
+    let output_path = if mode == "audio" {
+        if options.organize_by_artist_album {
+            let artist_seg = custom_artist
+                .as_deref()
+                .map(|a| escape_ytdlp_template_literal(&sanitize_filename_segment(a)))
+                .unwrap_or_else(|| "%(artist,uploader|Unknown Artist)s".to_string());
+            let album_seg = custom_album
+                .as_deref()
+                .map(|a| escape_ytdlp_template_literal(&sanitize_filename_segment(a)))
+                .unwrap_or_else(|| "%(album|Singles)s".to_string());
+            let title_seg = custom_title
+                .as_deref()
+                .map(|t| {
+                    format!(
+                        "{}.%(ext)s",
+                        escape_ytdlp_template_literal(&sanitize_filename_segment(t))
+                    )
+                })
+                .unwrap_or_else(|| "%(title)s.%(ext)s".to_string());
+            output_dir.join(artist_seg).join(album_seg).join(title_seg)
+        } else {
+            let filename_tpl = match (custom_artist.as_deref(), custom_title.as_deref()) {
+                (Some(a), Some(t)) => format!(
+                    "{} - {}.%(ext)s",
+                    escape_ytdlp_template_literal(&sanitize_filename_segment(a)),
+                    escape_ytdlp_template_literal(&sanitize_filename_segment(t)),
+                ),
+                (Some(a), None) => format!(
+                    "{} - %(title)s.%(ext)s",
+                    escape_ytdlp_template_literal(&sanitize_filename_segment(a)),
+                ),
+                (None, Some(t)) => format!(
+                    "%(artist,uploader)s - {}.%(ext)s",
+                    escape_ytdlp_template_literal(&sanitize_filename_segment(t)),
+                ),
+                (None, None) => "%(artist,uploader)s - %(title)s.%(ext)s".to_string(),
+            };
+            output_dir.join(filename_tpl)
+        }
+    } else if let Some(ref t) = custom_title {
+        output_dir.join(format!(
+            "{}.%(ext)s",
+            escape_ytdlp_template_literal(&sanitize_filename_segment(t))
+        ))
     } else {
-        "%(title)s.%(ext)s"
+        output_dir.join("%(title)s.%(ext)s")
     };
-    let output_template = output_dir.join(template_name).to_string_lossy().to_string();
+    let output_template = output_path.to_string_lossy().to_string();
 
     let mut args = vec![
         "--newline".to_string(),
@@ -698,6 +790,13 @@ pub fn build_download_args(
         "--retries".to_string(),
         "3".to_string(),
     ];
+
+    if let Some(ref raw_limit) = options.rate_limit {
+        if let Ok(Some(valid_limit)) = validate_rate_limit(raw_limit) {
+            args.push("--limit-rate".to_string());
+            args.push(valid_limit);
+        }
+    }
 
     if let Some(ffmpeg) = ffmpeg_path {
         let ffmpeg_loc = ffmpeg.parent().unwrap_or(ffmpeg);
@@ -743,7 +842,7 @@ pub fn build_download_args(
             "--ppa".to_string(),
             SQUARE_COVER_PPA.to_string(),
         ]);
-        if sponsorblock_enabled {
+        if options.sponsorblock_enabled {
             args.extend([
                 "--sponsorblock-remove".to_string(),
                 "music_offtopic".to_string(),
@@ -781,6 +880,29 @@ pub fn build_download_args(
             "--parse-metadata".to_string(),
             "%(album,title)s:%(album)s".to_string(),
         ]);
+
+        // User-supplied pre-download metadata overrides applied last so they always win.
+        if let Some(ref artist) = custom_artist {
+            args.push("--parse-metadata".to_string());
+            args.push(format!(
+                "{}:%(artist)s",
+                escape_ytdlp_parse_metadata_from(artist)
+            ));
+        }
+        if let Some(ref title) = custom_title {
+            args.push("--parse-metadata".to_string());
+            args.push(format!(
+                "{}:%(title)s",
+                escape_ytdlp_parse_metadata_from(title)
+            ));
+        }
+        if let Some(ref album) = custom_album {
+            args.push("--parse-metadata".to_string());
+            args.push(format!(
+                "{}:%(album)s",
+                escape_ytdlp_parse_metadata_from(album)
+            ));
+        }
     } else {
         let format_selector = match quality {
             "4k" | "2160p" => "bestvideo[height<=2160]+bestaudio/best[height<=2160]/best",
@@ -817,6 +939,7 @@ pub async fn run_ytdlp_download<F>(
     output_dir: PathBuf,
     mode: String,
     quality: String,
+    custom_metadata: CustomDownloadMetadata,
     handle: ActiveDownloadHandle,
     mut emit: F,
 ) where
@@ -852,14 +975,22 @@ pub async fn run_ytdlp_download<F>(
         .checked_sub(Duration::from_secs(1))
         .unwrap_or(SystemTime::UNIX_EPOCH);
 
-    let args = build_download_args(
+    let cfg = state.server_config();
+    let options = DownloadOptions {
+        sponsorblock_enabled: cfg.sponsorblock_enabled,
+        rate_limit: cfg.rate_limit,
+        organize_by_artist_album: cfg.organize_by_artist_album,
+        custom_metadata,
+    };
+
+    let args = build_download_args_with_options(
         &clean_url,
         &output_dir,
         &mode,
         &quality,
         audio_format.as_deref(),
         ffmpeg_path.as_deref(),
-        state.is_sponsorblock_enabled(),
+        &options,
     );
 
     let mut cmd = Command::new(&ytdlp_path);
@@ -1246,5 +1377,55 @@ mod tests {
         assert!(preexisting_webp.exists());
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn build_args_with_tier3_options_handles_rate_limit_subfolders_and_custom_metadata() {
+        let opts = DownloadOptions {
+            sponsorblock_enabled: false,
+            rate_limit: Some("5m".to_string()),
+            organize_by_artist_album: true,
+            custom_metadata: CustomDownloadMetadata {
+                artist: Some("Duki\n".to_string()),
+                title: Some("Part 1: 100% Live\r\0".to_string()),
+                album: Some("Bocanada".to_string()),
+            },
+        };
+        let args = build_download_args_with_options(
+            "https://www.youtube.com/watch?v=abc123",
+            Path::new("/tmp/music"),
+            "audio",
+            "opus",
+            Some("opus"),
+            None,
+            &opts,
+        );
+
+        let rl_idx = args.iter().position(|a| a == "--limit-rate").unwrap();
+        assert_eq!(args[rl_idx + 1], "5M");
+
+        let out_idx = args.iter().position(|a| a == "-o").unwrap();
+        let out_tpl = &args[out_idx + 1];
+        assert!(out_tpl.contains("Duki"));
+        assert!(out_tpl.contains("Bocanada"));
+        assert!(out_tpl.contains("100%% Live"));
+
+        assert!(args.contains(&"%(snapstream_lit|)sDuki:%(artist)s".to_string()));
+        assert!(args.contains(&r"%(snapstream_lit|)sPart 1\: 100%% Live:%(title)s".to_string()));
+        assert!(args.contains(&"%(snapstream_lit|)sBocanada:%(album)s".to_string()));
+
+        // Verify default organize_by_artist_album=false keeps flat output path
+        let flat_args = build_download_args_with_options(
+            "https://www.youtube.com/watch?v=abc123",
+            Path::new("/tmp/music"),
+            "audio",
+            "opus",
+            Some("opus"),
+            None,
+            &DownloadOptions::default(),
+        );
+        let flat_out_idx = flat_args.iter().position(|a| a == "-o").unwrap();
+        assert!(flat_args[flat_out_idx + 1].ends_with("%(artist,uploader)s - %(title)s.%(ext)s"));
+        assert!(!flat_args.contains(&"--limit-rate".to_string()));
     }
 }

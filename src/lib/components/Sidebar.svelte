@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     CheckCircle2,
+    Compass,
     Download,
     FolderOpen,
     Globe,
@@ -18,11 +19,12 @@
     Terminal,
     Wifi
   } from "lucide-svelte";
+  import { discover } from "$lib/state/discover.svelte";
   import { downloads } from "$lib/state/downloads.svelte";
   import { settings } from "$lib/state/settings.svelte";
   import { updater } from "$lib/state/updater.svelte";
 
-  export type NavTab = "url" | "search" | "queue";
+  export type NavTab = "url" | "search" | "queue" | "discover";
 
   interface Props {
     activeTab: NavTab;
@@ -182,6 +184,34 @@
           {:else}
             <kbd class="font-tech text-[11px] text-[#94a3b8] opacity-75">{shortcutPrefix}3</kbd>
           {/if}
+        {/if}
+      </span>
+    </button>
+
+    <button
+      type="button"
+      onclick={() => ontabchange("discover")}
+      aria-current={activeTab === "discover" ? "page" : undefined}
+      class={`flex w-full items-center justify-between gap-2.5 rounded-xl px-3 py-2.5 text-xs font-medium transition-all cursor-pointer ${
+        activeTab === "discover"
+          ? "bg-indigo-500/16 text-white border border-indigo-400/30 shadow-sm"
+          : "text-[#a1a1aa] border border-transparent hover:bg-white/5 hover:text-[#f4f4f5]"
+      }`}
+    >
+      <span class="flex items-center gap-2.5 min-w-0">
+        <Compass class={`w-4 h-4 shrink-0 ${activeTab === "discover" ? "text-indigo-300" : ""}`} />
+        <span class="truncate">Descubrir</span>
+      </span>
+      <span class="flex items-center gap-1.5">
+        {#if discover.newRadarCount > 0}
+          <span
+            class="rounded-full bg-indigo-500/90 px-1.5 py-0.5 font-tech text-[11px] font-semibold leading-none text-white"
+            title={`${discover.newRadarCount} lanzamientos nuevos en tu Radar`}
+          >
+            {discover.newRadarCount}
+          </span>
+        {:else}
+          <kbd class="font-tech text-[11px] text-[#94a3b8] opacity-75">{shortcutPrefix}4</kbd>
         {/if}
       </span>
     </button>
@@ -488,45 +518,60 @@
 
   <nav
     aria-label="Secciones"
-    class="grid grid-cols-3 gap-1 rounded-xl border border-white/8 bg-[#090b11] p-1"
+    class="grid grid-cols-4 gap-1 rounded-xl border border-white/8 bg-[#090b11] p-1"
   >
     <button
       type="button"
       onclick={() => ontabchange("url")}
-      class={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-medium cursor-pointer transition-colors ${
+      class={`flex items-center justify-center gap-1 rounded-lg py-2 px-1 text-[11px] font-medium cursor-pointer transition-colors ${
         activeTab === "url" ? "bg-[#171b28] text-white border border-white/10" : "text-[#a1a1aa]"
       }`}
     >
-      <Link2 class="w-3.5 h-3.5" />
-      <span>URL</span>
+      <Link2 class="w-3.5 h-3.5 shrink-0" />
+      <span class="truncate">URL</span>
     </button>
     <button
       type="button"
       onclick={() => ontabchange("search")}
-      class={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-medium cursor-pointer transition-colors ${
+      class={`flex items-center justify-center gap-1 rounded-lg py-2 px-1 text-[11px] font-medium cursor-pointer transition-colors ${
         activeTab === "search" ? "bg-[#171b28] text-white border border-white/10" : "text-[#a1a1aa]"
       }`}
     >
-      <Search class="w-3.5 h-3.5" />
-      <span>Buscar</span>
+      <Search class="w-3.5 h-3.5 shrink-0" />
+      <span class="truncate">Buscar</span>
     </button>
     <button
       type="button"
       onclick={() => ontabchange("queue")}
-      class={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-medium cursor-pointer transition-colors ${
+      class={`flex items-center justify-center gap-1 rounded-lg py-2 px-1 text-[11px] font-medium cursor-pointer transition-colors ${
         activeTab === "queue" ? "bg-[#171b28] text-white border border-white/10" : "text-[#a1a1aa]"
       }`}
     >
-      <ListChecks class="w-3.5 h-3.5" />
-      <span>Cola</span>
+      <ListChecks class="w-3.5 h-3.5 shrink-0" />
+      <span class="truncate">Cola</span>
       {#if downloads.activeCount > 0}
-        <span class="rounded-full bg-indigo-500 px-1.5 py-0.5 font-tech text-[11px] leading-none text-white">
+        <span class="rounded-full bg-indigo-500 px-1.5 py-0.5 font-tech text-[10px] leading-none text-white shrink-0">
           {downloads.activeCount}
         </span>
       {/if}
       {#if downloads.pendingSyncCount > 0}
-        <span class="rounded-full bg-amber-500/85 px-1.5 py-0.5 font-tech text-[11px] font-semibold leading-none text-[#1b1202]">
+        <span class="rounded-full bg-amber-500/85 px-1.5 py-0.5 font-tech text-[10px] font-semibold leading-none text-[#1b1202] shrink-0">
           {downloads.pendingSyncCount}
+        </span>
+      {/if}
+    </button>
+    <button
+      type="button"
+      onclick={() => ontabchange("discover")}
+      class={`flex items-center justify-center gap-1 rounded-lg py-2 px-1 text-[11px] font-medium cursor-pointer transition-colors ${
+        activeTab === "discover" ? "bg-[#171b28] text-white border border-white/10" : "text-[#a1a1aa]"
+      }`}
+    >
+      <Compass class="w-3.5 h-3.5 shrink-0" />
+      <span class="truncate">Descubrir</span>
+      {#if discover.newRadarCount > 0}
+        <span class="rounded-full bg-indigo-500/90 px-1.5 py-0.5 font-tech text-[10px] font-semibold leading-none text-white shrink-0">
+          {discover.newRadarCount}
         </span>
       {/if}
     </button>

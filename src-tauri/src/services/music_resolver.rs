@@ -18,6 +18,8 @@ pub enum MusicPlatformTarget {
     AppleMusicTrack(String),
     AppleMusicAlbum(String),
     AppleMusicPlaylist { id: String, raw_url: String },
+    DeezerAlbum(String),
+    DeezerPlaylist(String),
 }
 
 #[derive(Debug, Clone)]
@@ -126,6 +128,30 @@ pub fn parse_music_url(raw_url: &str) -> Option<MusicPlatformTarget> {
                         });
                     }
                     _ => return None,
+                }
+            }
+        }
+    }
+
+    if host == "www.deezer.com" || host == "deezer.com" {
+        let segments: Vec<&str> = parsed.path_segments()?.filter(|s| !s.is_empty()).collect();
+        for (idx, seg) in segments.iter().enumerate() {
+            let kind = seg.to_ascii_lowercase();
+            if matches!(kind.as_str(), "album" | "playlist") {
+                if let Some(id_seg) = segments.get(idx + 1) {
+                    let clean_id = id_seg.trim();
+                    if !clean_id.is_empty()
+                        && clean_id.len() <= 24
+                        && clean_id.bytes().all(|b| b.is_ascii_digit())
+                    {
+                        return match kind.as_str() {
+                            "album" => Some(MusicPlatformTarget::DeezerAlbum(clean_id.to_string())),
+                            "playlist" => {
+                                Some(MusicPlatformTarget::DeezerPlaylist(clean_id.to_string()))
+                            }
+                            _ => None,
+                        };
+                    }
                 }
             }
         }
@@ -615,6 +641,14 @@ pub async fn resolve_music_url(
         MusicPlatformTarget::AppleMusicPlaylist { raw_url, .. } => {
             resolve_apple_playlist_page(client, &raw_url).await?
         }
+        MusicPlatformTarget::DeezerAlbum(id) => {
+            let api_url = format!("https://api.deezer.com/album/{id}");
+            let body = fetch_text_limited(client, &api_url).await?;
+            parse_deezer_album_json(&body)?
+        }
+        MusicPlatformTarget::DeezerPlaylist(id) => {
+            crate::services::discover::get_discover_playlist(client, &id, None, None).await?
+        }
     };
 
     Ok(Some(metadata))
@@ -646,11 +680,73 @@ pub async fn resolve_single_track_for_download(
         MusicPlatformTarget::SpotifyAlbum(_)
         | MusicPlatformTarget::SpotifyPlaylist(_)
         | MusicPlatformTarget::AppleMusicAlbum(_)
-        | MusicPlatformTarget::AppleMusicPlaylist { .. } => Err(AppError::InvalidInput(
-            "Inspecciona primero el álbum o playlist de Spotify/Apple Music para elegir y encolar sus pistas."
-                .to_string(),
+        | MusicPlatformTarget::AppleMusicPlaylist { .. }
+        | MusicPlatformTarget::DeezerAlbum(_)
+        | MusicPlatformTarget::DeezerPlaylist(_) => Err(AppError::InvalidInput(
+            "Inspecciona primero el álbum o playlist para elegir y encolar sus pistas.".to_string(),
         )),
     }
+}
+
+fn parse_deezer_album_json(body: &str) -> AppResult<MediaMetadata> {
+    let root: serde_json::Value = serde_json::from_str(body)
+        .map_err(|e| AppError::Process(format!("Error parseando álbum de Deezer: {e}")))?;
+    let title = root["title"]
+        .as_str()
+        .map(clean_whitespace)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Álbum Deezer".to_string());
+    let album_artist = root["artist"]["name"]
+        .as_str()
+        .map(clean_whitespace)
+        .filter(|s| !s.is_empty());
+    let thumb = root["cover_xl"]
+        .as_str()
+        .or_else(|| root["cover_big"].as_str())
+        .or_else(|| root["cover_medium"].as_str())
+        .map(ToString::to_string);
+
+    let mut entries = Vec::new();
+    if let Some(arr) = root["tracks"]["data"].as_array() {
+        for tr in arr.iter().take(MAX_RESOLVED_TRACKS) {
+            let Some(track_title) = tr["title"]
+                .as_str()
+                .map(clean_whitespace)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let artist = tr["artist"]["name"]
+                .as_str()
+                .map(clean_whitespace)
+                .filter(|s| !s.is_empty())
+                .or_else(|| album_artist.clone());
+            let duration = tr["duration"].as_f64();
+            let duration_string = format_duration_string(duration);
+            let id = tr["id"].as_u64().map(|n| n.to_string());
+            entries.push(PlaylistEntry {
+                id,
+                url: build_ytm_search_url(artist.as_deref(), &track_title),
+                title: track_title,
+                duration,
+                duration_string,
+                uploader: artist,
+                thumbnail: thumb.clone(),
+            });
+        }
+    }
+
+    Ok(MediaMetadata {
+        title,
+        thumbnail: thumb,
+        duration: None,
+        duration_string: None,
+        uploader: album_artist.or_else(|| Some("Deezer".to_string())),
+        extractor: Some("Deezer".to_string()),
+        is_playlist: true,
+        is_direct_image: false,
+        entries,
+    })
 }
 
 #[cfg(test)]

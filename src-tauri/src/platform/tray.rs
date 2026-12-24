@@ -1,4 +1,4 @@
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(all(not(any(target_os = "android", target_os = "ios")), not(test)))]
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -7,7 +7,7 @@ use tauri::{
 
 use crate::state::AppState;
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(all(not(any(target_os = "android", target_os = "ios")), not(test)))]
 pub const MAIN_TRAY_ID: &str = "main-tray";
 
 pub fn format_tray_status(running: bool, port: u16, active_downloads: usize) -> String {
@@ -23,7 +23,7 @@ pub fn format_tray_status(running: bool, port: u16, active_downloads: usize) -> 
     }
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(all(not(any(target_os = "android", target_os = "ios")), not(test)))]
 pub fn refresh_tray_status(app: &AppHandle, state: &AppState) {
     let text = format_tray_status(
         state.is_server_running(),
@@ -36,7 +36,7 @@ pub fn refresh_tray_status(app: &AppHandle, state: &AppState) {
     state.update_tray_status_text(&text);
 }
 
-#[cfg(any(target_os = "android", target_os = "ios"))]
+#[cfg(any(target_os = "android", target_os = "ios", test))]
 pub fn refresh_tray_status(_app: &tauri::AppHandle, _state: &AppState) {}
 
 #[cfg(target_os = "linux")]
@@ -69,7 +69,7 @@ pub fn is_appindicator_available() -> bool {
     true
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(all(not(any(target_os = "android", target_os = "ios")), not(test)))]
 pub fn setup_tray(app: &mut App, state: &AppState) -> Result<bool, Box<dyn std::error::Error>> {
     let has_tray = is_appindicator_available();
     if !has_tray {

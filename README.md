@@ -14,6 +14,9 @@ SnapStream permite inspeccionar enlaces, buscar música, gestionar colas de desc
 - **Resolución real de Spotify y Apple Music + letras sincronizadas `.lrc`**: Convierte enlaces de canciones, álbumes y playlists de **Spotify** y **Apple Music** a pistas descargables con metadatos limpios, descarga automáticamente **letras sincronizadas `.lrc` vía LRCLIB** junto al audio (compatible con Navidrome), recorta **carátulas cuadradas 1:1** y limpia etiquetas de ruido (`- Topic`).
 - **Sidecar `yt-dlp` verificado e instalación automática de FFmpeg en Windows**: Descarga el binario independiente `yt-dlp_linux` / `yt-dlp.exe` con verificación **SHA-256** (tanto en build como en actualizaciones desde la app) e incluye **instalador de `ffmpeg`/`ffprobe` en 1 clic** para Windows desde la barra lateral.
 - **Gestión avanzada de cola y flujo por lotes**: Soporte para **pegado por lotes multi-URL**, **arrastrar y soltar URLs**, **selección individual de pistas en playlists**, botón **"Reintentar errores"** en bloque, progreso en tiempo real (incluyendo descargas recibidas de clientes remotos), cancelación de árboles de procesos y detección de duplicados en tu biblioteca.
+- **Descubrir y Radar de lanzamientos**: Explora **Tendencias de Argentina** (país configurable), **Éxitos Globales** y **Playlists famosas**, junto a un **Radar automático** de nuevos lanzamientos de los artistas de tu biblioteca (con seguimiento y silenciado manual). Cruza cada pista y álbum contra tu biblioteca local del PC y funciona también de forma remota desde **Android**.
+- **Watchlist de playlists**: Monitoreo periódico opcional de playlists (YouTube, Spotify y Apple Music) en segundo plano para descargar automáticamente solo las pistas nuevas sin duplicados.
+- **Control fino de descargas y biblioteca limpia**: Editor de metadatos pre-descarga (`Artista / Título / Álbum`), organización opcional en subcarpetas `Artista/Álbum` (opt-in para mantener intacta la biblioteca plana), concurrencia configurable (`1–5`), límite de velocidad (`--limit-rate`), normalización **ReplayGain** no destructiva vía `rsgain` (opt-in) e **inspector/limpiador seguro de biblioteca** (artefactos y duplicados con protección absoluta de listas `.m3u8`).
 - **Actualizaciones**: Soporte para `tauri-plugin-updater` con firmas verificadas y fallback directo a los binarios de GitHub Releases.
 
 ---
@@ -29,6 +32,8 @@ SnapStream permite inspeccionar enlaces, buscar música, gestionar colas de desc
   - WebView2 Runtime (el instalador NSIS/MSI descarga el bootstrapper automáticamente si falta).
 - **`yt-dlp`**:
   - Se empaqueta como sidecar independiente en los releases oficiales y también puede actualizarse en caliente desde la app con verificación SHA-256 (`<app_data_dir>/bin/yt-dlp[.exe]`). Si existe en el `PATH` del sistema, actúa como respaldo.
+- **`rsgain`** *(opcional)*:
+  - Necesario únicamente si activas la normalización **ReplayGain** no destructiva (opt-in); si no está en el `PATH`, las descargas continúan normalmente sin error.
 
 ---
 

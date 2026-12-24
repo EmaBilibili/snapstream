@@ -117,6 +117,22 @@ impl DownloadProgress {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CustomDownloadMetadata {
+    #[serde(default)]
+    pub artist: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub album: Option<String>,
+}
+
+impl CustomDownloadMetadata {
+    pub fn is_empty(&self) -> bool {
+        self.artist.is_none() && self.title.is_none() && self.album.is_none()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemoteDownloadPayload {
     #[serde(default)]
@@ -128,6 +144,12 @@ pub struct RemoteDownloadPayload {
     pub quality: String,
     #[serde(default)]
     pub thumbnail: Option<String>,
+    #[serde(default)]
+    pub custom_artist: Option<String>,
+    #[serde(default)]
+    pub custom_title: Option<String>,
+    #[serde(default)]
+    pub custom_album: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
