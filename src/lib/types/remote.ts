@@ -9,6 +9,9 @@ export type ActiveRouteKind = "lan" | "public" | "tailscale";
 export interface ServerConfigView {
   remote_download_dir: string | null;
   effective_remote_dir: string;
+  remote_video_dir: string | null;
+  effective_remote_video_dir: string;
+  public_url: string | null;
   navidrome_url: string | null;
   navidrome_user: string | null;
   has_navidrome_password: boolean;
@@ -18,6 +21,8 @@ export interface ServerConfigView {
 
 export interface SaveServerConfigArgs {
   remoteDownloadDir?: string | null;
+  remoteVideoDir?: string | null;
+  publicUrl?: string | null;
   navidromeUrl?: string | null;
   navidromeUser?: string | null;
   navidromePassword?: string | null;

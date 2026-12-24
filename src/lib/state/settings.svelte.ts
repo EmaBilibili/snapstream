@@ -1,11 +1,13 @@
 import {
   checkEnvironment,
+  getAutostartEnabled,
   getDefaultDownloadDir,
   getServerConfig,
   getServerInfo,
   pingRemoteServer,
   regenerateServerToken,
   saveServerConfig as saveServerConfigIpc,
+  setAutostartEnabled,
   triggerNavidromeScan,
   updateYtdlp as updateYtdlpIpc
 } from "$lib/ipc/client";
@@ -73,6 +75,8 @@ class SettingsStore {
   serverConfig = $state<ServerConfigView | null>(null);
   isSavingServerConfig = $state(false);
   isScanningNavidrome = $state(false);
+  autostartEnabled = $state(false);
+  isTogglingAutostart = $state(false);
 
   private remoteTestSeq = 0;
   private routeCacheHost = "";
@@ -211,7 +215,8 @@ class SettingsStore {
     await Promise.allSettled([
       this.refreshEnvironment(),
       this.refreshServerInfo(),
-      this.refreshServerConfig()
+      this.refreshServerConfig(),
+      this.refreshAutostart()
     ]);
 
     if (this.hasRemoteConfig) {
@@ -322,6 +327,33 @@ class SettingsStore {
       this.serverConfig = await getServerConfig();
     } catch {
       // Ignore in non-Tauri browser preview
+    }
+  }
+
+  async refreshAutostart(): Promise<void> {
+    if (this.environment?.os === "android") return;
+    try {
+      this.autostartEnabled = await getAutostartEnabled();
+    } catch {
+      // Ignore on unsupported platforms or browser preview
+    }
+  }
+
+  async toggleAutostart(): Promise<void> {
+    if (this.isTogglingAutostart || this.environment?.os === "android") return;
+    this.isTogglingAutostart = true;
+    const next = !this.autostartEnabled;
+    try {
+      this.autostartEnabled = await setAutostartEnabled(next);
+      toast.success(
+        this.autostartEnabled
+          ? "Inicio automático activado (iniciará minimizado en bandeja)"
+          : "Inicio automático desactivado"
+      );
+    } catch (err: unknown) {
+      toast.error(`No se pudo actualizar el inicio automático: ${extractErrorMessage(err)}`);
+    } finally {
+      this.isTogglingAutostart = false;
     }
   }
 

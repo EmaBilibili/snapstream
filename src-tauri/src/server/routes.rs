@@ -138,6 +138,14 @@ fn extract_cancel_id(path: &str) -> Option<String> {
     }
 }
 
+fn resolve_remote_target_dir(state: &AppState, mode: &str) -> std::path::PathBuf {
+    if mode.trim().eq_ignore_ascii_case("audio") {
+        state.effective_remote_download_dir()
+    } else {
+        state.effective_remote_video_dir()
+    }
+}
+
 pub async fn handle_request(
     req: Request<Incoming>,
     app: AppHandle,
@@ -233,8 +241,7 @@ pub async fn handle_request(
                 );
             }
 
-            let target_dir = state
-                .effective_remote_download_dir()
+            let target_dir = resolve_remote_target_dir(&state, &payload.mode)
                 .to_string_lossy()
                 .to_string();
 
@@ -439,5 +446,28 @@ mod tests {
         assert!(extract_cancel_id("/api/downloads//cancel").is_none());
         assert!(extract_cancel_id("/api/downloads/a/b/cancel").is_none());
         assert!(extract_cancel_id("/api/downloads/abc").is_none());
+    }
+
+    #[test]
+    fn remote_download_routes_audio_and_video_to_separate_directories() {
+        let tmp =
+            std::env::temp_dir().join(format!("snapstream_route_test_{}", uuid::Uuid::new_v4()));
+        let music_dir = tmp.join("music");
+        let video_dir = tmp.join("videos");
+        let state = AppState::new(Some(tmp.clone()), None);
+        state
+            .update_server_config(crate::models::ServerConfigPatch {
+                remote_download_dir: Some(music_dir.to_string_lossy().to_string()),
+                remote_video_dir: Some(video_dir.to_string_lossy().to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+
+        assert_eq!(resolve_remote_target_dir(&state, "audio"), music_dir);
+        assert_eq!(resolve_remote_target_dir(&state, "AUDIO"), music_dir);
+        assert_eq!(resolve_remote_target_dir(&state, "video"), video_dir);
+        assert_eq!(resolve_remote_target_dir(&state, "image"), video_dir);
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

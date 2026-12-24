@@ -8,11 +8,11 @@ SnapStream permite inspeccionar enlaces, buscar música, gestionar colas de desc
 
 ## Características
 
-- **Escritorio multiplataforma**: Empaquetado con Tauri v2 para Linux (`.AppImage`, `.deb`, `.rpm` y AUR) y Windows (`.exe` NSIS, `.msi`).
-- **Cliente remoto LAN / Tailscale**: Servidor HTTP integrado en el equipo principal (puerto `48792`) protegido con `Authorization: Bearer <token>`, permitiendo inspeccionar URLs, buscar música, comprobar duplicados y encolar/cancelar descargas desde el móvil u otro PC.
+- **Escritorio multiplataforma**: Empaquetado con Tauri v2 para Linux (`.AppImage`, `.deb`, `.rpm` y AUR) y Windows (`.exe` NSIS, `.msi`), con **instancia única** e **inicio automático minimizado en bandeja**.
+- **Cliente remoto LAN / Tailscale y emparejamiento QR/URI**: Servidor HTTP integrado en el equipo principal (puerto `48792`) protegido con `Authorization: Bearer <token>`, **emparejamiento mediante código QR o enlace `snapstream://pair`** y **carpetas remotas separadas** para audio y video/imagen. Permite inspeccionar URLs, buscar música, comprobar duplicados y encolar/cancelar descargas desde el móvil u otro PC.
 - **Compilación Android (arm64-v8a)**: Pipeline en GitHub Actions para generar y firmar el APK usando secretos persistentes.
-- **Sidecar `yt-dlp` empaquetado y actualizable**: Descarga el binario independiente `yt-dlp_linux` / `yt-dlp.exe` con verificación SHA-256 e incluye actualización integrada desde la interfaz.
-- **Gestión avanzada de cola**: Progreso en tiempo real, cancelación de árboles de procesos, reintentos inteligentes (local vs. remoto) y detección de duplicados en tu biblioteca.
+- **Sidecar `yt-dlp` empaquetado, carátulas 1:1 y metadatos limpios**: Descarga el binario independiente `yt-dlp_linux` / `yt-dlp.exe` con verificación SHA-256, actualización integrada desde la interfaz, recorte automático de **carátulas cuadradas 1:1** y limpieza de metadatos (`- Topic` y etiquetas de ruido).
+- **Gestión avanzada de cola y flujo ágil**: Soporte para **arrastrar y soltar URLs**, progreso en tiempo real (incluyendo descargas recibidas de clientes remotos), cancelación de árboles de procesos, reintentos inteligentes (local vs. remoto) y detección de duplicados en tu biblioteca.
 - **Actualizaciones**: Soporte para `tauri-plugin-updater` con firmas verificadas y fallback directo a los binarios de GitHub Releases.
 
 ---
@@ -34,9 +34,9 @@ SnapStream permite inspeccionar enlaces, buscar música, gestionar colas de desc
 ## Modo Remoto (LAN / Tailscale)
 
 1. Abre **SnapStream** en tu PC principal. El servidor HTTP local arranca automáticamente en `0.0.0.0:48792`.
-2. Abre el modal **Servidor Remoto** en la barra lateral para ver tus direcciones IP detectadas (`LAN`, `Tailscale`, otras) y copiar el **Token Bearer**.
+2. Abre el modal **Servidor Remoto** en la barra lateral para ver tus direcciones IP detectadas (`LAN`, `Tailscale`, otras), configurar las **carpetas remotas separadas** (audio y video/imagen), mostrar el **código QR** o copiar el **enlace de emparejamiento `snapstream://pair`** (o el **Token Bearer** por separado).
    - El token se persiste en `<app_data_dir>/server_token` y puede regenerarse en cualquier momento.
-3. En otro equipo o en el APK de Android, abre **Configurar Remoto**, introduce la IP de tu PC (LAN o Tailscale), pega el **Token Bearer**, pulsa **Probar conexión** y guarda.
+3. En otro equipo o en el APK de Android, abre **Configurar Remoto** y pega el **enlace de emparejamiento** (o introduce manualmente la IP LAN/Tailscale y el **Token Bearer**), pulsa **Probar conexión** y guarda.
 4. Todas las rutas `/api/*` (excepto `GET /api/ping`) requieren `Authorization: Bearer <token>`.
 
 > Para una descripción técnica completa de la arquitectura, módulos, contrato IPC y API HTTP, consulta [docs/architecture.md](docs/architecture.md).

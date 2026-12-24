@@ -1,6 +1,7 @@
 use tauri::{AppHandle, State};
 
 use crate::error::AppResult;
+use crate::models::RemoteDownloadStatus;
 use crate::services::downloader;
 use crate::state::AppState;
 
@@ -34,4 +35,9 @@ pub async fn start_download(
 #[tauri::command]
 pub async fn cancel_download(state: State<'_, AppState>, id: String) -> AppResult<bool> {
     Ok(state.cancel_download(&id))
+}
+
+#[tauri::command]
+pub fn list_local_remote_downloads(state: State<'_, AppState>) -> Vec<RemoteDownloadStatus> {
+    state.list_remote_downloads()
 }

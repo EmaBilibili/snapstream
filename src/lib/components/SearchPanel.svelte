@@ -36,7 +36,7 @@
       Buscar música
     </h1>
     <p class="text-xs sm:text-sm text-[#a1a1aa]">
-      Encuentra pistas en YouTube Music y descárgalas en 1 clic con carátula y etiquetas ID3.
+      Encuentra pistas en YouTube Music y descárgalas en 1 clic con carátula y metadatos.
     </p>
   </div>
 

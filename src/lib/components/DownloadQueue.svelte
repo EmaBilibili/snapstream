@@ -33,6 +33,21 @@
     }
   }
 
+  let clearConfirmSubtitle = $derived.by(() => {
+    const active = downloads.activeCount;
+    const pending = downloads.pendingSyncCount;
+    if (active > 0 && pending > 0) {
+      return `Hay ${active} descarga(s) activa(s) y ${pending} pendiente(s) de sincronizar. Se cancelarán las activas y se vaciará la cola.`;
+    }
+    if (active > 0) {
+      return `Hay ${active} descarga(s) activa(s). Se cancelarán y se eliminará todo el registro de la cola.`;
+    }
+    if (pending > 0) {
+      return `Hay ${pending} descarga(s) pendiente(s) de sincronizar. Se eliminarán de la cola pendiente.`;
+    }
+    return "Se eliminará todo el registro visual de la cola.";
+  });
+
   function handleClearClick() {
     if (downloads.activeCount > 0 || downloads.pendingSyncCount > 0) {
       confirmClearAll = true;
@@ -190,7 +205,7 @@
 <Modal
   open={confirmClearAll}
   title="¿Vaciar toda la cola?"
-  subtitle={`Hay ${downloads.activeCount} descarga(s) activa(s). Se eliminará todo el registro visual de la cola.`}
+  subtitle={clearConfirmSubtitle}
   maxWidthClass="max-w-md"
   onclose={() => (confirmClearAll = false)}
 >

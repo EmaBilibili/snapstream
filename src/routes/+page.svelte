@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { open } from "@tauri-apps/plugin-dialog";
+  import { Link2 } from "lucide-svelte";
   import ActiveStrip from "$lib/components/ActiveStrip.svelte";
   import DownloadQueue from "$lib/components/DownloadQueue.svelte";
   import SearchPanel from "$lib/components/SearchPanel.svelte";
@@ -15,10 +16,67 @@
   import { settings } from "$lib/state/settings.svelte";
   import { toast } from "$lib/state/toast.svelte";
   import { updater } from "$lib/state/updater.svelte";
+  import { isHttpUrl } from "$lib/utils/format";
 
   let activeTab = $state<NavTab>("url");
   let showRemoteModal = $state(false);
   let showServerModal = $state(false);
+  let isDraggingUrl = $state(false);
+  let dragDepth = 0;
+
+  function extractDroppedUrl(dt: DataTransfer | null): string | null {
+    if (!dt) return null;
+    const uriList = dt.getData("text/uri-list");
+    if (uriList) {
+      for (const rawLine of uriList.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith("#")) continue;
+        if (isHttpUrl(line)) return line;
+      }
+    }
+    const plain = dt.getData("text/plain").trim();
+    if (plain) {
+      if (isHttpUrl(plain)) return plain;
+      const match = /https?:\/\/[^\s"'<>]+/i.exec(plain);
+      if (match && isHttpUrl(match[0])) return match[0];
+    }
+    return null;
+  }
+
+  function handleDragEnter(e: DragEvent) {
+    e.preventDefault();
+    dragDepth += 1;
+    isDraggingUrl = true;
+  }
+
+  function handleDragOver(e: DragEvent) {
+    e.preventDefault();
+    if (e.dataTransfer) {
+      e.dataTransfer.dropEffect = "copy";
+    }
+    isDraggingUrl = true;
+  }
+
+  function handleDragLeave(e: DragEvent) {
+    e.preventDefault();
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) {
+      isDraggingUrl = false;
+    }
+  }
+
+  function handleDrop(e: DragEvent) {
+    e.preventDefault();
+    dragDepth = 0;
+    isDraggingUrl = false;
+    const droppedUrl = extractDroppedUrl(e.dataTransfer);
+    if (droppedUrl) {
+      activeTab = "url";
+      void media.inspectUrl(droppedUrl);
+    } else if (e.dataTransfer && (e.dataTransfer.getData("text/plain") || e.dataTransfer.getData("text/uri-list"))) {
+      toast.warning("Suelta un enlace http(s) válido para inspeccionar");
+    }
+  }
 
   async function pickFolder() {
     try {
@@ -80,7 +138,15 @@
   });
 </script>
 
-<div class="flex min-h-screen flex-col min-[860px]:flex-row bg-[#090b11] text-[#e4e4e7]">
+<div
+  role="application"
+  aria-label="SnapStream"
+  ondragenter={handleDragEnter}
+  ondragover={handleDragOver}
+  ondragleave={handleDragLeave}
+  ondrop={handleDrop}
+  class="relative flex min-h-screen flex-col min-[860px]:flex-row bg-[#090b11] text-[#e4e4e7]"
+>
   <Sidebar
     {activeTab}
     ontabchange={(tab) => (activeTab = tab)}
@@ -115,6 +181,27 @@
       {/if}
     </div>
   </main>
+
+  {#if isDraggingUrl}
+    <div
+      class="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-[#090b11]/82 backdrop-blur-sm p-6"
+      aria-hidden="true"
+    >
+      <div class="flex flex-col items-center gap-3 rounded-2xl border-2 border-dashed border-indigo-400/60 bg-[#111524]/95 px-8 py-7 text-center shadow-2xl shadow-indigo-950/60">
+        <div class="flex h-12 w-12 items-center justify-center rounded-2xl border border-indigo-400/35 bg-indigo-500/20 text-indigo-200">
+          <Link2 class="w-6 h-6" />
+        </div>
+        <div class="space-y-1">
+          <div class="text-sm font-semibold text-[#f4f4f5]">
+            Suelta el enlace para inspeccionar
+          </div>
+          <div class="text-xs text-[#a1a1aa]">
+            YouTube, YouTube Music, Instagram, TikTok, Facebook o imagen directa
+          </div>
+        </div>
+      </div>
+    </div>
+  {/if}
 </div>
 
 <ServerInfoModal open={showServerModal} onclose={() => (showServerModal = false)} />

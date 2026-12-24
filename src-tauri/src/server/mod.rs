@@ -83,6 +83,89 @@ pub fn list_local_ips() -> Vec<NetworkIpInfo> {
         }
     }
 
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS};
+        use windows_sys::Win32::NetworkManagement::IpHelper::{
+            GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
+            GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH,
+        };
+        use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+        use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
+
+        let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+        let mut buf_len: u32 = 16 * 1024;
+        let mut aligned_buf: Vec<u64> = Vec::new();
+
+        // SAFETY: `GetAdaptersAddresses` writes into our 8-byte-aligned owned buffer up to
+        // `buf_len` bytes, and we retry with the exact required size on `ERROR_BUFFER_OVERFLOW`.
+        let status = unsafe {
+            let mut res = ERROR_BUFFER_OVERFLOW;
+            for _ in 0..3 {
+                let words = (buf_len as usize).div_ceil(std::mem::size_of::<u64>());
+                aligned_buf.resize(words, 0);
+                res = GetAdaptersAddresses(
+                    u32::from(AF_INET),
+                    flags,
+                    std::ptr::null(),
+                    aligned_buf.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>(),
+                    &mut buf_len,
+                );
+                if res != ERROR_BUFFER_OVERFLOW {
+                    break;
+                }
+            }
+            res
+        };
+
+        if status == ERROR_SUCCESS && !aligned_buf.is_empty() {
+            // SAFETY: `GetAdaptersAddresses` succeeded and initialized the linked list of
+            // `IP_ADAPTER_ADDRESSES_LH` entries inside `aligned_buf`.
+            unsafe {
+                let mut adapter = aligned_buf.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+                while !adapter.is_null() {
+                    let a = &*adapter;
+                    if a.OperStatus == IfOperStatusUp {
+                        let name = if !a.FriendlyName.is_null() {
+                            let mut len = 0usize;
+                            while *a.FriendlyName.add(len) != 0 {
+                                len += 1;
+                            }
+                            let slice = std::slice::from_raw_parts(a.FriendlyName, len);
+                            String::from_utf16_lossy(slice)
+                        } else {
+                            "adapter".to_string()
+                        };
+
+                        let mut unicast = a.FirstUnicastAddress;
+                        while !unicast.is_null() {
+                            let u = &*unicast;
+                            let sa = u.Address.lpSockaddr;
+                            if !sa.is_null() && (*sa).sa_family == AF_INET {
+                                let sa_in = &*sa.cast::<SOCKADDR_IN>();
+                                let ip = Ipv4Addr::from(u32::from_be(sa_in.sin_addr.S_un.S_addr));
+                                if !ip.is_loopback() && !ip.is_link_local() && !ip.is_unspecified()
+                                {
+                                    let ip_str = ip.to_string();
+                                    if !results.iter().any(|r| r.ip == ip_str) {
+                                        let kind = classify_ipv4(ip).to_string();
+                                        results.push(NetworkIpInfo {
+                                            name: name.clone(),
+                                            ip: ip_str,
+                                            kind,
+                                        });
+                                    }
+                                }
+                            }
+                            unicast = u.Next;
+                        }
+                    }
+                    adapter = a.Next;
+                }
+            }
+        }
+    }
+
     if results.is_empty() {
         if let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0") {
             if socket.connect("8.8.8.8:80").is_ok() {
@@ -120,11 +203,13 @@ pub fn start_embedded_server(app: AppHandle, state: AppState) {
             Err(e) => {
                 eprintln!("[SnapStream Remote] No se pudo iniciar servidor en {addr}: {e}");
                 state.set_server_running(false);
+                crate::platform::tray::refresh_tray_status(&app, &state);
                 return;
             }
         };
 
         state.set_server_running(true);
+        crate::platform::tray::refresh_tray_status(&app, &state);
         let shutdown = state.shutdown_token.clone();
 
         loop {
@@ -175,6 +260,7 @@ pub fn start_embedded_server(app: AppHandle, state: AppState) {
         }
 
         state.set_server_running(false);
+        crate::platform::tray::refresh_tray_status(&app, &state);
     });
 }
 

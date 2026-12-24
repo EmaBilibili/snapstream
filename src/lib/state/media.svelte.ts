@@ -26,8 +26,17 @@ import { downloads } from "./downloads.svelte";
 import { settings } from "./settings.svelte";
 import { toast } from "./toast.svelte";
 
+const MODE_KEY = "snapstream_mode";
 const AUDIO_FORMAT_KEY = "snapstream_audio_format";
 const VALID_AUDIO_FORMATS = new Set(["opus", "m4a", "mp3", "flac", "wav"]);
+
+function readInitialMode(): DownloadMode {
+  const saved = readStorage(MODE_KEY);
+  if (saved === "audio" || saved === "video" || saved === "image") {
+    return saved;
+  }
+  return "audio";
+}
 
 function readInitialAudioFormat(): string {
   const saved = readStorage(AUDIO_FORMAT_KEY);
@@ -35,6 +44,12 @@ function readInitialAudioFormat(): string {
     return saved;
   }
   return "opus";
+}
+
+function defaultQualityForMode(mode: DownloadMode, audioFormat: string): string {
+  if (mode === "audio") return audioFormat;
+  if (mode === "image") return "original";
+  return "best";
 }
 
 function entryKey(entry: PlaylistEntry): string {
@@ -50,12 +65,15 @@ function isAndroidDevice(): boolean {
   return typeof navigator !== "undefined" && /android/i.test(navigator.userAgent);
 }
 
+const initialMode = readInitialMode();
+const initialAudioFormat = readInitialAudioFormat();
+
 class MediaStore {
   urlInput = $state("");
   searchQuery = $state("");
-  selectedMode = $state<DownloadMode>("video");
-  selectedQuality = $state("best");
-  preferredAudioFormat = $state<string>(readInitialAudioFormat());
+  selectedMode = $state<DownloadMode>(initialMode);
+  selectedQuality = $state(defaultQualityForMode(initialMode, initialAudioFormat));
+  preferredAudioFormat = $state<string>(initialAudioFormat);
 
   currentPreview = $state<MediaMetadata | null>(null);
   isLoadingInfo = $state(false);
@@ -131,6 +149,7 @@ class MediaStore {
 
   setMode(mode: DownloadMode): void {
     this.selectedMode = mode;
+    writeStorage(MODE_KEY, mode);
     if (mode === "audio") this.selectedQuality = this.preferredAudioFormat;
     else if (mode === "image") this.selectedQuality = "original";
     else this.selectedQuality = "best";

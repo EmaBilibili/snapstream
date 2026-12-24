@@ -1,12 +1,43 @@
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use tauri::{
-    menu::{Menu, MenuItem},
+    menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    App, Manager,
+    App, AppHandle, Manager,
 };
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::state::AppState;
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub const MAIN_TRAY_ID: &str = "main-tray";
+
+pub fn format_tray_status(running: bool, port: u16, active_downloads: usize) -> String {
+    if running {
+        let label = if active_downloads == 1 {
+            "activa"
+        } else {
+            "activas"
+        };
+        format!("SnapStream · :{port} · {active_downloads} {label}")
+    } else {
+        "SnapStream · Servidor detenido".to_string()
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn refresh_tray_status(app: &AppHandle, state: &AppState) {
+    let text = format_tray_status(
+        state.is_server_running(),
+        state.server_port,
+        state.active_download_count(),
+    );
+    if let Some(tray) = app.tray_by_id(MAIN_TRAY_ID) {
+        let _ = tray.set_tooltip(Some(text.as_str()));
+    }
+    state.update_tray_status_text(&text);
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub fn refresh_tray_status(_app: &tauri::AppHandle, _state: &AppState) {}
 
 #[cfg(target_os = "linux")]
 pub fn is_appindicator_available() -> bool {
@@ -50,22 +81,71 @@ pub fn setup_tray(app: &mut App, state: &AppState) -> Result<bool, Box<dyn std::
         return Ok(false);
     }
 
+    let initial_status = format_tray_status(
+        state.is_server_running(),
+        state.server_port,
+        state.active_download_count(),
+    );
+
+    let status_item = MenuItem::with_id(app, "status", &initial_status, false, None::<&str>)?;
+    let sep_top = PredefinedMenuItem::separator(app)?;
+    let open_music_i = MenuItem::with_id(
+        app,
+        "open_music",
+        "Abrir carpeta de música",
+        true,
+        None::<&str>,
+    )?;
+    let scan_navidrome_i = MenuItem::with_id(
+        app,
+        "scan_navidrome",
+        "Escanear Navidrome",
+        true,
+        None::<&str>,
+    )?;
+    let sep_mid = PredefinedMenuItem::separator(app)?;
     let show_i = MenuItem::with_id(app, "show", "Abrir SnapStream", true, None::<&str>)?;
     let hide_i = MenuItem::with_id(app, "hide", "Ocultar a la bandeja", true, None::<&str>)?;
     let quit_i = MenuItem::with_id(app, "quit", "Salir por completo", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show_i, &hide_i, &quit_i])?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &status_item,
+            &sep_top,
+            &open_music_i,
+            &scan_navidrome_i,
+            &sep_mid,
+            &show_i,
+            &hide_i,
+            &quit_i,
+        ],
+    )?;
 
-    let tooltip = if state.is_server_running() {
-        format!("SnapStream - Servidor Activo (:{})", state.server_port)
-    } else {
-        "SnapStream - Servidor Inactivo".to_string()
-    };
+    state.set_tray_status_item(status_item);
 
-    let mut tray_builder = TrayIconBuilder::new()
+    let mut tray_builder = TrayIconBuilder::with_id(MAIN_TRAY_ID)
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .tooltip(tooltip)
+        .tooltip(&initial_status)
         .on_menu_event(|app, event| match event.id.as_ref() {
+            "open_music" => {
+                if let Some(state) = app.try_state::<AppState>() {
+                    let dir = state.effective_remote_download_dir();
+                    let _ = std::fs::create_dir_all(&dir);
+                    let dir_str = dir.to_string_lossy().to_string();
+                    std::thread::spawn(move || {
+                        let _ = crate::platform::shell::open_in_file_manager(&dir_str);
+                    });
+                }
+            }
+            "scan_navidrome" => {
+                if let Some(state) = app.try_state::<AppState>() {
+                    let st = state.inner().clone();
+                    tauri::async_runtime::spawn(async move {
+                        let _ = crate::services::navidrome::trigger_scan(&st).await;
+                    });
+                }
+            }
             "show" => {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.show();
@@ -83,6 +163,7 @@ pub fn setup_tray(app: &mut App, state: &AppState) -> Result<bool, Box<dyn std::
                     state.shutdown_token.cancel();
                     state.cancel_all_downloads();
                     state.set_server_running(false);
+                    refresh_tray_status(app, &state);
                 }
                 app.exit(0);
             }
@@ -113,5 +194,6 @@ pub fn setup_tray(app: &mut App, state: &AppState) -> Result<bool, Box<dyn std::
     }
 
     let _ = tray_builder.build(app)?;
+    refresh_tray_status(app.handle(), state);
     Ok(true)
 }

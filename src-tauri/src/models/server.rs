@@ -51,6 +51,10 @@ pub struct ServerConfig {
     #[serde(default)]
     pub remote_download_dir: Option<String>,
     #[serde(default)]
+    pub remote_video_dir: Option<String>,
+    #[serde(default)]
+    pub public_url: Option<String>,
+    #[serde(default)]
     pub navidrome_url: Option<String>,
     #[serde(default)]
     pub navidrome_user: Option<String>,
@@ -64,6 +68,9 @@ pub struct ServerConfig {
 pub struct ServerConfigView {
     pub remote_download_dir: Option<String>,
     pub effective_remote_dir: String,
+    pub remote_video_dir: Option<String>,
+    pub effective_remote_video_dir: String,
+    pub public_url: Option<String>,
     pub navidrome_url: Option<String>,
     pub navidrome_user: Option<String>,
     pub has_navidrome_password: bool,
@@ -75,6 +82,10 @@ pub struct ServerConfigView {
 pub struct ServerConfigPatch {
     #[serde(default)]
     pub remote_download_dir: Option<String>,
+    #[serde(default)]
+    pub remote_video_dir: Option<String>,
+    #[serde(default)]
+    pub public_url: Option<String>,
     #[serde(default)]
     pub navidrome_url: Option<String>,
     #[serde(default)]

@@ -29,4 +29,21 @@ pub const ALLOWED_CORS_ORIGINS: &[&str] = &[
 
 pub const ALLOWED_AUDIO_FORMATS: &[&str] = &["mp3", "m4a", "flac", "opus", "wav", "best"];
 
-pub const AUDIO_EXTENSIONS: &[&str] = &["mp3", "m4a", "flac", "opus", "webm", "ogg", "mp4", "wav"];
+pub const AUDIO_EXTENSIONS: &[&str] = &["mp3", "m4a", "flac", "opus", "ogg", "wav"];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audio_extensions_excludes_video_containers() {
+        assert!(!AUDIO_EXTENSIONS.contains(&"mp4"));
+        assert!(!AUDIO_EXTENSIONS.contains(&"webm"));
+        for expected in ["mp3", "m4a", "flac", "opus", "ogg", "wav"] {
+            assert!(
+                AUDIO_EXTENSIONS.contains(&expected),
+                "missing expected audio extension: {expected}"
+            );
+        }
+    }
+}

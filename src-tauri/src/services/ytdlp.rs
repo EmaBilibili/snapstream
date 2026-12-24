@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
@@ -594,6 +594,76 @@ pub fn diagnose_ytdlp_error(stderr: &str) -> String {
     }
 }
 
+pub const SQUARE_COVER_PPA: &str =
+    r#"ThumbnailsConvertor:-vf "crop='if(gt(iw,ih),ih,iw)':'if(gt(iw,ih),ih,iw)'""#;
+
+pub const ARTIST_TOPIC_CLEANUP_REGEX: &str = r"(?i)\s*-\s*Topic$";
+
+pub const TITLE_BRACKET_NOISE_REGEX: &str = r"(?i)\s*[\(\[]\s*(?:official\s*(?:music\s*video|lyric\s*video|visualizer|audio|video)|audio\s*official|video\s*oficial|audio\s*oficial|visualizer\s*oficial|official\s*hd\s*video|lyric\s*video|video\s*lyric|lyrics?|letra(?:\s*oficial)?|sub\.?\s*espa[ñn]ol|subtitulado(?:\s*al\s*espa[ñn]ol)?|en\s*espa[ñn]ol|visualizer|remastered(?:\s*\d{4})?|video|audio|4k|hd|hq)\s*[\)\]]";
+
+pub const TITLE_TRAILING_NOISE_REGEX: &str = r"(?i)(?:(?:\s*[-–—\|/]\s*|\s+)(?:official\s*(?:music\s*video|lyric\s*video|visualizer|audio|video)|audio\s*official|video\s*oficial|audio\s*oficial|visualizer\s*oficial|lyric\s*video|video\s*lyric|sub\.?\s*espa[ñn]ol|subtitulado(?:\s*al\s*espa[ñn]ol)?)|\s*[-–—\|/]\s*(?:letra(?:\s*oficial)?|lyrics?))\s*$";
+
+fn is_ytdlp_temp_format_file(lower_name: &str) -> bool {
+    let Some(stem) = lower_name
+        .strip_suffix(".mp4")
+        .or_else(|| lower_name.strip_suffix(".webm"))
+        .or_else(|| lower_name.strip_suffix(".m4a"))
+    else {
+        return false;
+    };
+    let Some((_, suffix)) = stem.rsplit_once(".f") else {
+        return false;
+    };
+    (2..=4).contains(&suffix.len()) && suffix.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_cleanable_artifact_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    // Never delete playlists/manifests (.m3u8) under any circumstance.
+    if lower.ends_with(".m3u8") {
+        return false;
+    }
+    lower.ends_with(".part")
+        || lower.contains(".part-frag")
+        || lower.ends_with(".ytdl")
+        || lower.ends_with(".webp")
+        || is_ytdlp_temp_format_file(&lower)
+}
+
+/// Best-effort cleanup of temporary `yt-dlp` artifacts modified during a cancelled/timed-out job.
+/// Strictly limited to `.part`, `.ytdl`, `.f[0-9]{2,4}.(mp4|webm|m4a)`, and orphan `.webp` files;
+/// never removes `.m3u8` or completed audio/video outputs.
+pub fn cleanup_job_artifacts(output_dir: &Path, started_at: SystemTime) {
+    let Ok(entries) = std::fs::read_dir(output_dir) else {
+        return;
+    };
+
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_file() {
+            continue;
+        }
+        let file_name = entry.file_name();
+        let Some(name_str) = file_name.to_str() else {
+            continue;
+        };
+        if !is_cleanable_artifact_name(name_str) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        if modified >= started_at {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 pub fn build_download_args(
     target_url: &str,
     output_dir: &Path,
@@ -659,8 +729,12 @@ pub fn build_download_args(
             audio_quality.to_string(),
             "--embed-metadata".to_string(),
             "--embed-thumbnail".to_string(),
+            // Force FFmpegThumbnailsConvertorPP to always run (even on native .jpg thumbnails)
+            // so the 1:1 center square crop runs reliably for Opus, MP3, M4A, and FLAC.
             "--convert-thumbnails".to_string(),
-            "jpg".to_string(),
+            "jpg>png/jpg".to_string(),
+            "--ppa".to_string(),
+            SQUARE_COVER_PPA.to_string(),
         ]);
         if sponsorblock_enabled {
             args.extend([
@@ -670,13 +744,33 @@ pub fn build_download_args(
         }
         args.extend([
             "--parse-metadata".to_string(),
-            "%(uploader,channel)s:%(artist)s".to_string(),
-            "--parse-metadata".to_string(),
-            "%(title)s:%(artist)s - %(title)s".to_string(),
+            "%(artist,uploader,channel)s:%(artist)s".to_string(),
             "--replace-in-metadata".to_string(),
             "title".to_string(),
-            r"(?i)\s*[\(\[](official\s*(video|audio|music\s*video|lyric\s*video)|video\s*oficial|audio\s*oficial|lyrics?|remastered|video|audio|4k|hd)[\)\]]".to_string(),
-            "".to_string(),
+            TITLE_BRACKET_NOISE_REGEX.to_string(),
+            String::new(),
+            "--replace-in-metadata".to_string(),
+            "title".to_string(),
+            TITLE_TRAILING_NOISE_REGEX.to_string(),
+            String::new(),
+            "--replace-in-metadata".to_string(),
+            "title".to_string(),
+            r"(?i)^(.+?)\s*[-–—]\s*\1\s*[-–—]\s*".to_string(),
+            r"\1 - ".to_string(),
+            "--parse-metadata".to_string(),
+            r"%(title)s:(?P<artist>.+?)\s+[-–—]\s+(?P<title>.+)".to_string(),
+            "--replace-in-metadata".to_string(),
+            "artist".to_string(),
+            ARTIST_TOPIC_CLEANUP_REGEX.to_string(),
+            String::new(),
+            "--replace-in-metadata".to_string(),
+            "title".to_string(),
+            r"^\s+|\s+$".to_string(),
+            String::new(),
+            "--replace-in-metadata".to_string(),
+            "artist".to_string(),
+            r"^\s+|\s+$".to_string(),
+            String::new(),
             "--parse-metadata".to_string(),
             "%(album,title)s:%(album)s".to_string(),
         ]);
@@ -741,6 +835,9 @@ pub async fn run_ytdlp_download<F>(
     }
 
     let ffmpeg_path = find_ffmpeg(state.app_data_dir.as_deref(), state.resource_dir.as_deref());
+    let job_started_at = SystemTime::now()
+        .checked_sub(Duration::from_secs(1))
+        .unwrap_or(SystemTime::UNIX_EPOCH);
 
     let args = build_download_args(
         &clean_url,
@@ -872,6 +969,7 @@ pub async fn run_ytdlp_download<F>(
         if let Some(t) = stderr_task {
             t.abort();
         }
+        cleanup_job_artifacts(&output_dir, job_started_at);
         if cancelled {
             emit(DownloadProgress::cancelled(download_id));
         } else {
@@ -894,6 +992,7 @@ pub async fn run_ytdlp_download<F>(
             if let Some(t) = stderr_task {
                 t.abort();
             }
+            cleanup_job_artifacts(&output_dir, job_started_at);
             emit(DownloadProgress::cancelled(download_id));
             return;
         }
@@ -1031,5 +1130,108 @@ mod tests {
         let q_idx = args.iter().position(|a| a == "--audio-quality").unwrap();
         assert_eq!(args[q_idx + 1], "0");
         assert!(args.contains(&"--no-mtime".to_string()));
+    }
+
+    #[test]
+    fn build_args_audio_enforces_square_crop_topic_strip_and_noise_cleanup() {
+        let args = build_download_args(
+            "https://www.youtube.com/watch?v=abc123",
+            Path::new("/tmp/music"),
+            "audio",
+            "opus",
+            Some("opus"),
+            None,
+            false,
+        );
+
+        let conv_idx = args
+            .iter()
+            .position(|a| a == "--convert-thumbnails")
+            .unwrap();
+        assert_eq!(args[conv_idx + 1], "jpg>png/jpg");
+
+        let ppa_idx = args.iter().position(|a| a == "--ppa").unwrap();
+        assert_eq!(args[ppa_idx + 1], SQUARE_COVER_PPA);
+        assert!(args[ppa_idx + 1].contains("ThumbnailsConvertor:"));
+        assert!(args[ppa_idx + 1].contains("crop='if(gt(iw,ih),ih,iw)':'if(gt(iw,ih),ih,iw)'"));
+
+        // Verify "- Topic" removal rule on artist metadata
+        let has_topic_strip = args.windows(4).any(|w| {
+            w[0] == "--replace-in-metadata"
+                && w[1] == "artist"
+                && w[2] == ARTIST_TOPIC_CLEANUP_REGEX
+                && w[3].is_empty()
+        });
+        assert!(has_topic_strip, "expected artist - Topic cleanup rule");
+
+        // Verify broadened title noise regexes cover Audio Official, Visualizer, Sub Español, Letra, Lyric Video
+        assert!(args.contains(&TITLE_BRACKET_NOISE_REGEX.to_string()));
+        assert!(args.contains(&TITLE_TRAILING_NOISE_REGEX.to_string()));
+        assert!(TITLE_BRACKET_NOISE_REGEX.contains("audio\\s*official"));
+        assert!(TITLE_BRACKET_NOISE_REGEX.contains("visualizer"));
+        assert!(TITLE_BRACKET_NOISE_REGEX.contains("espa[ñn]ol"));
+        assert!(TITLE_BRACKET_NOISE_REGEX.contains("letra"));
+        assert!(TITLE_BRACKET_NOISE_REGEX.contains("lyric\\s*video"));
+
+        // Verify artist-title dedup and split rules exist
+        assert!(args.contains(&r"(?i)^(.+?)\s*[-–—]\s*\1\s*[-–—]\s*".to_string()));
+        assert!(args.contains(&r"%(title)s:(?P<artist>.+?)\s+[-–—]\s+(?P<title>.+)".to_string()));
+    }
+
+    #[test]
+    fn cleanup_job_artifacts_removes_temp_files_and_never_deletes_m3u8_or_final_audio() {
+        let tmp =
+            std::env::temp_dir().join(format!("snapstream_cleanup_test_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let started_at = SystemTime::now()
+            .checked_sub(Duration::from_secs(2))
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+
+        let should_delete = [
+            "Artist - Track.opus.part",
+            "Artist - Track.f251.webm.part-Frag3",
+            "Artist - Track.opus.ytdl",
+            "Artist - Track.f251.webm",
+            "Artist - Track.f137.mp4",
+            "Artist - Track.f140.m4a",
+            "Artist - Track.webp",
+        ];
+        let should_keep = [
+            "playlist.m3u8",
+            "stream.f251.m3u8",
+            "Artist - Finished.opus",
+            "Artist - Finished.mp3",
+            "Artist - Finished.flac",
+            "My Video.mp4",
+        ];
+
+        for name in should_delete.iter().chain(should_keep.iter()) {
+            std::fs::write(tmp.join(name), b"test").unwrap();
+        }
+
+        cleanup_job_artifacts(&tmp, started_at);
+
+        for name in should_delete {
+            assert!(
+                !tmp.join(name).exists(),
+                "expected temporary artifact to be removed: {name}"
+            );
+        }
+        for name in should_keep {
+            assert!(
+                tmp.join(name).exists(),
+                "expected protected/completed file to remain intact: {name}"
+            );
+        }
+
+        // Files strictly older than `started_at` must not be touched
+        let future_started_at = SystemTime::now() + Duration::from_secs(60);
+        let preexisting_webp = tmp.join("existing_cover.webp");
+        std::fs::write(&preexisting_webp, b"cover").unwrap();
+        cleanup_job_artifacts(&tmp, future_started_at);
+        assert!(preexisting_webp.exists());
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

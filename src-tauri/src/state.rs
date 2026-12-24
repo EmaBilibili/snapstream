@@ -1,4 +1,6 @@
 use std::collections::{HashMap, VecDeque};
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -65,6 +67,9 @@ pub struct AppState {
     pub server_config: Arc<Mutex<ServerConfig>>,
     pub navidrome_scan_seq: Arc<AtomicU64>,
     pub server_running: Arc<AtomicBool>,
+    pub has_tray: Arc<AtomicBool>,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub tray_status_item: Arc<Mutex<Option<tauri::menu::MenuItem<tauri::Wry>>>>,
     pub server_port: u16,
     pub shutdown_token: CancellationToken,
     pub app_data_dir: Option<PathBuf>,
@@ -120,6 +125,9 @@ impl AppState {
             server_config: Arc::new(Mutex::new(server_config)),
             navidrome_scan_seq: Arc::new(AtomicU64::new(0)),
             server_running: Arc::new(AtomicBool::new(false)),
+            has_tray: Arc::new(AtomicBool::new(false)),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            tray_status_item: Arc::new(Mutex::new(None)),
             server_port: SERVER_PORT,
             shutdown_token: CancellationToken::new(),
             app_data_dir,
@@ -151,6 +159,37 @@ impl AppState {
 
     pub fn set_server_running(&self, running: bool) {
         self.server_running.store(running, Ordering::SeqCst);
+    }
+
+    pub fn has_tray(&self) -> bool {
+        self.has_tray.load(Ordering::SeqCst)
+    }
+
+    pub fn set_has_tray(&self, value: bool) {
+        self.has_tray.store(value, Ordering::SeqCst);
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub fn set_tray_status_item(&self, item: tauri::menu::MenuItem<tauri::Wry>) {
+        if let Ok(mut guard) = self.tray_status_item.lock() {
+            *guard = Some(item);
+        }
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub fn update_tray_status_text(&self, text: &str) {
+        if let Ok(guard) = self.tray_status_item.lock() {
+            if let Some(item) = guard.as_ref() {
+                let _ = item.set_text(text);
+            }
+        }
+    }
+
+    pub fn active_download_count(&self) -> usize {
+        self.active_downloads
+            .lock()
+            .map(|guard| guard.len())
+            .unwrap_or(0)
     }
 
     pub fn register_download(&self, id: &str) -> ActiveDownloadHandle {
@@ -277,6 +316,15 @@ impl AppState {
         )
     }
 
+    pub fn effective_remote_video_dir(&self) -> PathBuf {
+        let configured = self
+            .server_config
+            .lock()
+            .ok()
+            .and_then(|c| c.remote_video_dir.clone());
+        resolve_effective_remote_video_dir(configured.as_deref(), default_download_dir())
+    }
+
     pub fn effective_navidrome_credentials(&self) -> Option<(String, String, String)> {
         let cfg = self.server_config.lock().ok()?.clone();
         let url = env_non_empty("SNAPSTREAM_NAVIDROME_URL")
@@ -331,6 +379,12 @@ impl AppState {
                 .effective_remote_download_dir()
                 .to_string_lossy()
                 .to_string(),
+            remote_video_dir: cfg.remote_video_dir,
+            effective_remote_video_dir: self
+                .effective_remote_video_dir()
+                .to_string_lossy()
+                .to_string(),
+            public_url: cfg.public_url,
             navidrome_url,
             navidrome_user,
             has_navidrome_password,
@@ -357,6 +411,37 @@ impl AppState {
                     ));
                 }
                 next.remote_download_dir = Some(trimmed.to_string());
+            }
+        }
+
+        if let Some(dir) = patch.remote_video_dir {
+            let trimmed = dir.trim();
+            if trimmed.is_empty() {
+                next.remote_video_dir = None;
+            } else {
+                if has_uri_scheme(trimmed) {
+                    return Err(AppError::SecurityViolation(
+                        "No se permiten esquemas URI como carpeta remota de videos".to_string(),
+                    ));
+                }
+                next.remote_video_dir = Some(trimmed.to_string());
+            }
+        }
+
+        if let Some(url) = patch.public_url {
+            let trimmed = url.trim().trim_end_matches('/');
+            if trimmed.is_empty() {
+                next.public_url = None;
+            } else {
+                let parsed = url::Url::parse(trimmed)
+                    .map_err(|e| AppError::InvalidInput(format!("URL pública no válida: {e}")))?;
+                if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+                    return Err(AppError::InvalidInput(
+                        "La URL pública debe comenzar con http:// o https:// y contener un host válido"
+                            .to_string(),
+                    ));
+                }
+                next.public_url = Some(parsed.as_str().trim_end_matches('/').to_string());
             }
         }
 
@@ -433,6 +518,13 @@ fn resolve_effective_remote_dir(
     fallback
 }
 
+fn resolve_effective_remote_video_dir(configured: Option<&str>, fallback: PathBuf) -> PathBuf {
+    if let Some(dir) = configured.map(str::trim).filter(|s| !s.is_empty()) {
+        return expand_tilde(dir);
+    }
+    fallback
+}
+
 fn load_server_config(app_data_dir: Option<&Path>) -> ServerConfig {
     let Some(dir) = app_data_dir else {
         return ServerConfig::default();
@@ -444,20 +536,45 @@ fn load_server_config(app_data_dir: Option<&Path>) -> ServerConfig {
     serde_json::from_str::<ServerConfig>(&raw).unwrap_or_default()
 }
 
-fn persist_server_config(app_data_dir: &Path, config: &ServerConfig) -> std::io::Result<()> {
+/// Atomically writes a secret file inside `app_data_dir`, enforcing `0o700` on the directory
+/// and creating the temp file directly with `0o600` permissions on Unix before renaming.
+fn write_secret_file_atomic(
+    app_data_dir: &Path,
+    filename: &str,
+    contents: &[u8],
+) -> std::io::Result<()> {
     std::fs::create_dir_all(app_data_dir)?;
-    let path = app_data_dir.join(SERVER_CONFIG_FILENAME);
-    let tmp_path = app_data_dir.join(format!("{SERVER_CONFIG_FILENAME}.tmp"));
-    let json = serde_json::to_vec_pretty(config)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    std::fs::write(&tmp_path, json)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600))?;
+        std::fs::set_permissions(app_data_dir, std::fs::Permissions::from_mode(0o700))?;
     }
+
+    let path = app_data_dir.join(filename);
+    let tmp_path = app_data_dir.join(format!("{filename}.tmp"));
+    let _ = std::fs::remove_file(&tmp_path);
+
+    let mut opts = OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+
+    let mut file = opts.open(&tmp_path)?;
+    file.write_all(contents)?;
+    file.sync_all()?;
+    drop(file);
+
     std::fs::rename(&tmp_path, &path)?;
     Ok(())
+}
+
+fn persist_server_config(app_data_dir: &Path, config: &ServerConfig) -> std::io::Result<()> {
+    let json = serde_json::to_vec_pretty(config)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    write_secret_file_atomic(app_data_dir, SERVER_CONFIG_FILENAME, &json)
 }
 
 fn load_or_create_token(app_data_dir: Option<&Path>) -> String {
@@ -477,17 +594,7 @@ fn load_or_create_token(app_data_dir: Option<&Path>) -> String {
 }
 
 fn persist_token(app_data_dir: &Path, token: &str) -> std::io::Result<()> {
-    std::fs::create_dir_all(app_data_dir)?;
-    let path = app_data_dir.join(SERVER_TOKEN_FILENAME);
-    let tmp_path = app_data_dir.join(format!("{SERVER_TOKEN_FILENAME}.tmp"));
-    std::fs::write(&tmp_path, token)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
-    }
-    std::fs::rename(&tmp_path, &path)?;
-    Ok(())
+    write_secret_file_atomic(app_data_dir, SERVER_TOKEN_FILENAME, token.as_bytes())
 }
 
 /// Constant-time string comparison to avoid timing side-channels on Bearer tokens.
@@ -519,10 +626,13 @@ mod tests {
             std::env::temp_dir().join(format!("snapstream_cfg_test_{}", uuid::Uuid::new_v4()));
         let state = AppState::new(Some(tmp.clone()), None);
 
-        // Save initial config with password
+        // Save initial config with password, remote_video_dir, and public_url
+        let video_dir = tmp.join("videos");
         let view1 = state
             .update_server_config(ServerConfigPatch {
                 remote_download_dir: Some(tmp.join("music").to_string_lossy().to_string()),
+                remote_video_dir: Some(video_dir.to_string_lossy().to_string()),
+                public_url: Some("https://snap.example.com/".to_string()),
                 navidrome_url: Some("http://127.0.0.1:4533/".to_string()),
                 navidrome_user: Some("admin".to_string()),
                 navidrome_password: Some("supersecret".to_string()),
@@ -537,6 +647,15 @@ mod tests {
             view1.navidrome_url.as_deref(),
             Some("http://127.0.0.1:4533")
         );
+        assert_eq!(
+            view1.public_url.as_deref(),
+            Some("https://snap.example.com")
+        );
+        assert_eq!(
+            view1.remote_video_dir.as_deref(),
+            Some(video_dir.to_string_lossy().as_ref())
+        );
+        assert_eq!(state.effective_remote_video_dir(), video_dir);
 
         // Serialized view must NEVER contain the password value or key
         let serialized = serde_json::to_string(&view1).unwrap();
@@ -544,19 +663,27 @@ mod tests {
         let json_val: serde_json::Value = serde_json::from_str(&serialized).unwrap();
         assert!(json_val.get("navidrome_password").is_none());
 
-        // Verify file permissions on Unix
+        // Verify file and directory permissions on Unix (created directly with 0o600 / 0o700)
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(tmp.join(SERVER_CONFIG_FILENAME))
+            let dir_mode = std::fs::metadata(&tmp).unwrap().permissions().mode() & 0o777;
+            assert_eq!(dir_mode, 0o700);
+            let cfg_mode = std::fs::metadata(tmp.join(SERVER_CONFIG_FILENAME))
                 .unwrap()
                 .permissions()
                 .mode()
                 & 0o777;
-            assert_eq!(mode, 0o600);
+            assert_eq!(cfg_mode, 0o600);
+            let tok_mode = std::fs::metadata(tmp.join(SERVER_TOKEN_FILENAME))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(tok_mode, 0o600);
         }
 
-        // Patch with password = None preserves existing password
+        // Patch with password = None preserves existing password, video dir, and public URL
         let view2 = state
             .update_server_config(ServerConfigPatch {
                 navidrome_user: Some("dj".to_string()),
@@ -569,23 +696,51 @@ mod tests {
         assert!(view2.navidrome_configured);
         assert!(!view2.sponsorblock_enabled);
         assert_eq!(view2.navidrome_user.as_deref(), Some("dj"));
+        assert_eq!(
+            view2.public_url.as_deref(),
+            Some("https://snap.example.com")
+        );
 
-        // Reloading from disk keeps preserved password
+        // Reloading from disk keeps preserved password, remote_video_dir, and public_url
         let reloaded = AppState::new(Some(tmp.clone()), None);
         assert_eq!(
             reloaded.effective_navidrome_credentials().unwrap().2,
             "supersecret"
         );
+        assert_eq!(reloaded.effective_remote_video_dir(), video_dir);
+        assert_eq!(
+            reloaded.server_config_view().public_url.as_deref(),
+            Some("https://snap.example.com")
+        );
 
-        // Patch with password = Some("") clears password
+        // Clearing remote_video_dir falls back to default_download_dir()
         let view3 = state
             .update_server_config(ServerConfigPatch {
+                remote_video_dir: Some(String::new()),
+                public_url: Some(String::new()),
                 navidrome_password: Some(String::new()),
                 ..Default::default()
             })
             .unwrap();
         assert!(!view3.has_navidrome_password);
         assert!(!view3.navidrome_configured);
+        assert!(view3.remote_video_dir.is_none());
+        assert!(view3.public_url.is_none());
+        assert_eq!(state.effective_remote_video_dir(), default_download_dir());
+
+        // Rejects invalid schemes for public_url and remote_video_dir
+        assert!(state
+            .update_server_config(ServerConfigPatch {
+                public_url: Some("ftp://invalid.example".to_string()),
+                ..Default::default()
+            })
+            .is_err());
+        assert!(state
+            .update_server_config(ServerConfigPatch {
+                remote_video_dir: Some("file:///tmp/evil".to_string()),
+                ..Default::default()
+            })
+            .is_err());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

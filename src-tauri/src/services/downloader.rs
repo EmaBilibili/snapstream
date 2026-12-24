@@ -50,7 +50,7 @@ pub fn spawn_download_task(
     };
 
     if track_in_remote {
-        state.record_remote_download(RemoteDownloadStatus {
+        let initial_entry = RemoteDownloadStatus {
             id: trimmed_id.clone(),
             title: title
                 .clone()
@@ -67,10 +67,13 @@ pub fn spawn_download_task(
             output_path: None,
             error_message: None,
             skipped_reason: None,
-        });
+        };
+        state.record_remote_download(initial_entry.clone());
+        let _ = app.emit("remote-download-queued", &initial_entry);
     }
 
     let handle = state.register_download(&trimmed_id);
+    crate::platform::tray::refresh_tray_status(&app, &state);
     let task_id = trimmed_id.clone();
 
     tauri::async_runtime::spawn(async move {
@@ -91,6 +94,7 @@ pub fn spawn_download_task(
             _ = handle.token.cancelled() => {
                 emit_progress(DownloadProgress::cancelled(task_id.clone()));
                 state.unregister_download(&task_id);
+                crate::platform::tray::refresh_tray_status(&app, &state);
                 return;
             }
             p = state.download_semaphore.clone().acquire_owned() => {
@@ -102,6 +106,7 @@ pub fn spawn_download_task(
                             "Cola de descargas cerrada".to_string(),
                         ));
                         state.unregister_download(&task_id);
+                        crate::platform::tray::refresh_tray_status(&app, &state);
                         return;
                     }
                 }
@@ -112,6 +117,7 @@ pub fn spawn_download_task(
             emit_progress(DownloadProgress::cancelled(task_id.clone()));
             drop(permit);
             state.unregister_download(&task_id);
+            crate::platform::tray::refresh_tray_status(&app, &state);
             return;
         }
 
@@ -142,6 +148,7 @@ pub fn spawn_download_task(
 
         drop(permit);
         state.unregister_download(&task_id);
+        crate::platform::tray::refresh_tray_status(&app, &state);
 
         if finished_audio.load(Ordering::SeqCst) {
             crate::services::navidrome::schedule_debounced_scan(state.clone());

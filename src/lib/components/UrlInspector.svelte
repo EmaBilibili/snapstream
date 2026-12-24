@@ -4,6 +4,7 @@
     Check,
     Clipboard,
     Download,
+    ExternalLink,
     FolderOpen,
     Image as ImageIcon,
     Link2,
@@ -15,12 +16,13 @@
     Video,
     X
   } from "lucide-svelte";
+  import { openPathInFileManager } from "$lib/ipc/client";
   import { media } from "$lib/state/media.svelte";
   import { settings } from "$lib/state/settings.svelte";
   import { toast } from "$lib/state/toast.svelte";
   import type { DownloadMode } from "$lib/types";
   import { readFromClipboard } from "$lib/utils/clipboard";
-  import { isHttpUrl } from "$lib/utils/format";
+  import { extractErrorMessage, isHttpUrl } from "$lib/utils/format";
   import MediaPreviewCard from "./MediaPreviewCard.svelte";
   import Select, { type SelectOption } from "./ui/Select.svelte";
 
@@ -127,6 +129,19 @@
       media.urlInput = val;
     }
   }
+
+  async function handleOpenFolder() {
+    const dir = settings.downloadDir.trim();
+    if (!dir) {
+      toast.warning("Selecciona una carpeta de descargas primero");
+      return;
+    }
+    try {
+      await openPathInFileManager(dir);
+    } catch (err: unknown) {
+      toast.error(`No se pudo abrir la carpeta: ${extractErrorMessage(err)}`);
+    }
+  }
 </script>
 
 <div class="space-y-5">
@@ -136,7 +151,7 @@
       Descargar desde enlace
     </h1>
     <p class="text-xs sm:text-sm text-[#a1a1aa]">
-      Pega una URL de YouTube, YouTube Music, Spotify, SoundCloud, TikTok o imagen directa.
+      Pega una URL de YouTube, YouTube Music, Instagram, TikTok, Facebook o imagen directa.
     </p>
   </div>
 
@@ -264,20 +279,32 @@
           <span class="text-[11px] text-indigo-300 shrink-0">PC</span>
         </button>
       {:else}
-        <button
-          type="button"
-          onclick={onpickfolder}
-          title={settings.downloadDir || "Seleccionar carpeta de destino"}
-          class="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#0d1018] hover:border-white/20 px-3.5 py-2.5 text-xs text-[#e4e4e7] transition-colors cursor-pointer min-w-0"
-        >
-          <span class="flex items-center gap-2 min-w-0">
-            <FolderOpen class="w-4 h-4 shrink-0 text-indigo-300" />
-            <span class="font-tech truncate">
-              {settings.downloadDir || "Elegir carpeta…"}
+        <div class="flex items-stretch gap-1.5 min-w-0">
+          <button
+            type="button"
+            onclick={onpickfolder}
+            title={settings.downloadDir || "Seleccionar carpeta de destino"}
+            class="flex-1 flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#0d1018] hover:border-white/20 px-3.5 py-2.5 text-xs text-[#e4e4e7] transition-colors cursor-pointer min-w-0"
+          >
+            <span class="flex items-center gap-2 min-w-0">
+              <FolderOpen class="w-4 h-4 shrink-0 text-indigo-300" />
+              <span class="font-tech truncate">
+                {settings.downloadDir || "Elegir carpeta…"}
+              </span>
             </span>
-          </span>
-          <span class="text-[11px] text-[#a1a1aa] shrink-0">Abrir</span>
-        </button>
+            <span class="text-[11px] text-[#a1a1aa] shrink-0">Cambiar</span>
+          </button>
+          <button
+            type="button"
+            onclick={handleOpenFolder}
+            disabled={!settings.downloadDir.trim()}
+            aria-label="Abrir carpeta de descargas en el explorador"
+            title="Abrir carpeta en el explorador"
+            class="inline-flex items-center justify-center rounded-xl border border-white/10 bg-[#0d1018] hover:border-white/20 hover:text-white px-2.5 text-[#a1a1aa] transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+          >
+            <ExternalLink class="w-3.5 h-3.5" />
+          </button>
+        </div>
       {/if}
     </div>
 

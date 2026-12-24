@@ -55,6 +55,8 @@
   let ytdlpOk = $derived(Boolean(settings.environment?.ytdlp_found));
   let ffmpegOk = $derived(Boolean(settings.environment?.ffmpeg_found));
   let isMobileOs = $derived(settings.environment?.os === "android");
+  let isMacOs = $derived(settings.environment?.os === "macos");
+  let shortcutPrefix = $derived(isMacOs ? "⌘" : "Ctrl+");
   let serverActive = $derived(
     Boolean(settings.serverInfo?.running || settings.environment?.server_running)
   );
@@ -126,7 +128,7 @@
         <Link2 class={`w-4 h-4 shrink-0 ${activeTab === "url" ? "text-indigo-300" : ""}`} />
         <span class="truncate">Descargar URL</span>
       </span>
-      <kbd class="font-tech text-[11px] text-[#94a3b8] opacity-75">⌘1</kbd>
+      <kbd class="font-tech text-[11px] text-[#94a3b8] opacity-75">{shortcutPrefix}1</kbd>
     </button>
 
     <button
@@ -143,7 +145,7 @@
         <Search class={`w-4 h-4 shrink-0 ${activeTab === "search" ? "text-indigo-300" : ""}`} />
         <span class="truncate">Buscar Música</span>
       </span>
-      <kbd class="font-tech text-[11px] text-[#94a3b8] opacity-75">⌘2</kbd>
+      <kbd class="font-tech text-[11px] text-[#94a3b8] opacity-75">{shortcutPrefix}2</kbd>
     </button>
 
     <button
@@ -178,7 +180,7 @@
           {#if downloads.items.length > 0}
             <span class="font-tech text-[11px] text-[#a1a1aa]">{downloads.items.length}</span>
           {:else}
-            <kbd class="font-tech text-[11px] text-[#94a3b8] opacity-75">⌘3</kbd>
+            <kbd class="font-tech text-[11px] text-[#94a3b8] opacity-75">{shortcutPrefix}3</kbd>
           {/if}
         {/if}
       </span>
@@ -299,22 +301,42 @@
 
   <!-- Footer Status Pills -->
   <div class="mt-5 space-y-2 border-t border-white/8 pt-4">
-    {#if serverActive}
+    {#if !isMobileOs}
       <button
         type="button"
         onclick={onopenserver}
-        class="flex w-full items-center justify-between gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/8 px-3 py-2 text-left hover:bg-emerald-500/14 transition-colors cursor-pointer"
+        class={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition-colors cursor-pointer ${
+          serverActive
+            ? "border-emerald-500/25 bg-emerald-500/8 hover:bg-emerald-500/14"
+            : "border-rose-500/25 bg-rose-500/8 hover:bg-rose-500/14"
+        }`}
       >
         <span class="flex items-center gap-2 min-w-0">
-          <Server class="w-3.5 h-3.5 shrink-0 text-emerald-400" />
+          <Server
+            class={`w-3.5 h-3.5 shrink-0 ${serverActive ? "text-emerald-400" : "text-rose-400"}`}
+          />
           <span class="min-w-0">
-            <span class="block text-[11px] font-medium text-emerald-200 leading-tight">Servidor LAN</span>
+            <span
+              class={`block text-[11px] font-medium leading-tight ${
+                serverActive ? "text-emerald-200" : "text-rose-200"
+              }`}
+            >
+              {serverActive ? "Servidor LAN" : "Servidor detenido"}
+            </span>
             <span class="block font-tech text-[11px] text-[#a1a1aa] truncate">
-              {settings.serverInfo?.ip ?? "activo"}:{settings.serverInfo?.port ?? settings.environment?.server_port ?? ""}
+              {#if serverActive}
+                {settings.serverInfo?.ip ?? "activo"}:{settings.serverInfo?.port ?? settings.environment?.server_port ?? ""}
+              {:else}
+                Abrir configuración
+              {/if}
             </span>
           </span>
         </span>
-        <span class="h-2 w-2 rounded-full bg-emerald-400 shrink-0 animate-pulse"></span>
+        <span
+          class={`h-2 w-2 rounded-full shrink-0 ${
+            serverActive ? "bg-emerald-400 animate-pulse" : "bg-rose-400"
+          }`}
+        ></span>
       </button>
     {/if}
 
@@ -381,14 +403,23 @@
     </div>
 
     <div class="flex items-center gap-1.5 shrink-0">
-      {#if serverActive}
+      {#if !isMobileOs}
         <button
           type="button"
           onclick={onopenserver}
-          aria-label="Información del servidor LAN"
-          class="flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-xs text-emerald-200 cursor-pointer"
+          aria-label={serverActive ? "Información del servidor LAN" : "Servidor detenido · Abrir configuración"}
+          title={serverActive ? "Servidor LAN activo" : "Servidor detenido"}
+          class={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs cursor-pointer ${
+            serverActive
+              ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-200"
+              : "border-rose-500/30 bg-rose-500/10 text-rose-200"
+          }`}
         >
-          <span class="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+          <span
+            class={`h-1.5 w-1.5 rounded-full ${
+              serverActive ? "bg-emerald-400 animate-pulse" : "bg-rose-400"
+            }`}
+          ></span>
           <Server class="w-3.5 h-3.5" />
         </button>
       {/if}

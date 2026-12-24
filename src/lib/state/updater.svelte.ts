@@ -17,7 +17,7 @@ export interface RecommendedAsset {
 }
 
 class UpdaterStore {
-  currentVersion = $state("0.3.0");
+  currentVersion = $state("0.4.0");
   latestRelease = $state<ReleaseInfo | null>(null);
   isChecking = $state(false);
   updateError = $state<string | null>(null);

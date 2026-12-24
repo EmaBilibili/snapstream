@@ -24,6 +24,7 @@ export interface DownloadItem {
   eta: string;
   status: DownloadStatus;
   isRemote: boolean;
+  fromRemoteClient?: boolean;
   remoteHost?: string;
   outputPath?: string;
   filename?: string;

@@ -212,6 +212,8 @@ export function getServerConfig(): Promise<ServerConfigView> {
 export function saveServerConfig(args: SaveServerConfigArgs): Promise<ServerConfigView> {
   const payload: Record<string, unknown> = {};
   if (args.remoteDownloadDir !== undefined) payload.remoteDownloadDir = args.remoteDownloadDir;
+  if (args.remoteVideoDir !== undefined) payload.remoteVideoDir = args.remoteVideoDir;
+  if (args.publicUrl !== undefined) payload.publicUrl = args.publicUrl;
   if (args.navidromeUrl !== undefined) payload.navidromeUrl = args.navidromeUrl;
   if (args.navidromeUser !== undefined) payload.navidromeUser = args.navidromeUser;
   if (args.navidromePassword !== undefined) payload.navidromePassword = args.navidromePassword;
@@ -224,6 +226,21 @@ export function triggerNavidromeScan(): Promise<NavidromeScanResult> {
   return call<NavidromeScanResult>("trigger_navidrome_scan");
 }
 
+/** 23. Check whether desktop autostart-on-login is enabled */
+export function getAutostartEnabled(): Promise<boolean> {
+  return call<boolean>("get_autostart_enabled");
+}
+
+/** 24. Enable or disable desktop autostart-on-login (starts minimized in tray) */
+export function setAutostartEnabled(enabled: boolean): Promise<boolean> {
+  return call<boolean>("set_autostart_enabled", { enabled });
+}
+
+/** 25. List active and recent remote downloads received by the local embedded server */
+export function listLocalRemoteDownloads(): Promise<RemoteDownloadStatus[]> {
+  return call<RemoteDownloadStatus[]>("list_local_remote_downloads");
+}
+
 /** Event subscription: local download progress stream */
 export function listenDownloadProgress(
   handler: (event: DownloadProgressEvent) => void
@@ -233,12 +250,21 @@ export function listenDownloadProgress(
   });
 }
 
+/** Event subscription: incoming remote download queued on local desktop server */
+export function listenRemoteDownloadQueued(
+  handler: (item: RemoteDownloadStatus) => void
+): Promise<UnlistenFn> {
+  return listen<RemoteDownloadStatus>("remote-download-queued", (evt) => {
+    handler(evt.payload);
+  });
+}
+
 /** Current application version via Tauri API, falling back for browser preview */
 export async function getAppVersion(): Promise<string> {
   try {
     return await getVersion();
   } catch {
-    return "0.3.0";
+    return "0.4.0";
   }
 }
 

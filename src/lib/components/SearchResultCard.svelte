@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { openUrl } from "@tauri-apps/plugin-opener";
   import {
     AlertTriangle,
     Check,
@@ -8,12 +9,14 @@
     Monitor,
     Music,
     RotateCcw,
+    SlidersHorizontal,
     Square,
     Video
   } from "lucide-svelte";
   import { downloads, isActiveStatus } from "$lib/state/downloads.svelte";
   import { media } from "$lib/state/media.svelte";
   import { settings } from "$lib/state/settings.svelte";
+  import { toast } from "$lib/state/toast.svelte";
   import type { DownloadItem, SearchResult } from "$lib/types";
   import { formatDuration } from "$lib/utils/format";
 
@@ -44,6 +47,24 @@
   );
   let durationText = $derived(formatDuration(item.duration, item.duration_string));
   let isRemoteMode = $derived(settings.downloadTarget === "remote");
+  let audioFormatLabel = $derived(media.preferredAudioFormat.toUpperCase());
+  let previewUrl = $derived(
+    item.id && /^[A-Za-z0-9_-]{11}$/.test(item.id)
+      ? `https://music.youtube.com/watch?v=${item.id}`
+      : item.url
+  );
+
+  async function openExternalPreview() {
+    if (!previewUrl) return;
+    try {
+      await openUrl(previewUrl);
+    } catch {
+      const opened = window.open(previewUrl, "_blank", "noopener,noreferrer");
+      if (!opened) {
+        toast.warning("No se pudo abrir la vista previa externa");
+      }
+    }
+  }
 </script>
 
 <article
@@ -92,15 +113,26 @@
       </div>
     </div>
 
-    <button
-      type="button"
-      onclick={() => oninspect(item.url)}
-      aria-label={`Inspeccionar ${item.title}`}
-      title="Inspeccionar en pestaña URL"
-      class="rounded-lg border border-white/8 bg-white/4 p-1.5 text-[#a1a1aa] hover:bg-white/10 hover:text-white transition-colors cursor-pointer shrink-0"
-    >
-      <ExternalLink class="w-3.5 h-3.5" />
-    </button>
+    <div class="flex items-center gap-1 shrink-0">
+      <button
+        type="button"
+        onclick={openExternalPreview}
+        aria-label={`Abrir ${item.title} en YouTube Music`}
+        title="Abrir vista previa en YouTube Music"
+        class="rounded-lg border border-white/8 bg-white/4 p-1.5 text-[#a1a1aa] hover:bg-white/10 hover:text-white transition-colors cursor-pointer"
+      >
+        <ExternalLink class="w-3.5 h-3.5" />
+      </button>
+      <button
+        type="button"
+        onclick={() => oninspect(item.url)}
+        aria-label={`Inspeccionar ${item.title}`}
+        title="Inspeccionar en pestaña URL"
+        class="rounded-lg border border-white/8 bg-white/4 p-1.5 text-[#a1a1aa] hover:bg-white/10 hover:text-white transition-colors cursor-pointer"
+      >
+        <SlidersHorizontal class="w-3.5 h-3.5" />
+      </button>
+    </div>
   </div>
 
   <!-- Action Row -->
@@ -111,7 +143,7 @@
         <Loader2 class="w-3 h-3 animate-spin" />
         <span>
           {dlAudio.status === "processing"
-            ? "Tags ID3"
+            ? "Metadatos"
             : dlAudio.status === "queued"
               ? "En cola"
               : `${Math.round(dlAudio.percent)}%`}
@@ -143,7 +175,7 @@
           title="Abrir en carpeta"
         >
           <FolderOpen class="w-3.5 h-3.5" />
-          <span>Abrir MP3</span>
+          <span>Abrir {(dlAudio.quality || media.preferredAudioFormat).toUpperCase()}</span>
         </button>
       {/if}
     {:else if dlAudio && (dlAudio.status === "error" || dlAudio.status === "cancelled")}
@@ -154,7 +186,7 @@
         class="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/35 bg-rose-500/15 hover:bg-rose-500/25 px-2.5 py-1.5 text-xs font-medium text-rose-200 transition-colors cursor-pointer"
       >
         <RotateCcw class="w-3.5 h-3.5" />
-        <span>Reintentar MP3</span>
+        <span>Reintentar {audioFormatLabel}</span>
       </button>
     {:else}
       <button
@@ -165,17 +197,17 @@
             ? "border border-emerald-500/35 bg-emerald-500/12 text-emerald-200 hover:bg-emerald-500/22"
             : "studio-btn-primary"
         }`}
-        title={isRemoteMode ? "Enviar MP3 a PC remota" : "Descargar MP3 320k con etiquetas ID3"}
+        title={isRemoteMode ? `Enviar ${audioFormatLabel} a PC remota` : `Descargar ${audioFormatLabel} con metadatos y carátula`}
       >
         {#if isInLib}
           <Check class="w-3.5 h-3.5 stroke-[2.5]" />
-          <span>{isRemoteMode ? "Re-enviar MP3" : "MP3"}</span>
+          <span>{isRemoteMode ? `Re-enviar ${audioFormatLabel}` : audioFormatLabel}</span>
         {:else if isRemoteMode}
           <Monitor class="w-3.5 h-3.5" />
-          <span>MP3</span>
+          <span>{audioFormatLabel}</span>
         {:else}
           <Music class="w-3.5 h-3.5" />
-          <span>MP3</span>
+          <span>{audioFormatLabel}</span>
         {/if}
       </button>
     {/if}
@@ -246,7 +278,7 @@
       <div class="flex items-center justify-between text-[11px] text-[#a1a1aa]">
         <span class="truncate">
           {#if activeDl.status === "processing"}
-            {activeDl.mode === "audio" ? "Incrustando carátula y tags ID3…" : "Procesando video…"}
+            {activeDl.mode === "audio" ? "Incrustando carátula y metadatos…" : "Procesando video…"}
           {:else if activeDl.status === "queued"}
             {activeDl.isRemote ? "En cola en PC remota…" : "En cola…"}
           {:else}

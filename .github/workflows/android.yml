@@ -217,3 +217,26 @@ jobs:
           files: dist-apk/*.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Actualizar SHA256SUMS del Release con el APK (best-effort)
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          # If release.yml already uploaded SHA256SUMS before the APK finished,
+          # re-compute and re-upload SHA256SUMS so the APK hash is included too.
+          if gh release view "$TAG_NAME" --json assets --jq '.assets[].name' | grep -qx 'SHA256SUMS'; then
+            echo "SHA256SUMS ya existe en el release $TAG_NAME; recalculando para incluir el APK..."
+            rm -rf release-assets
+            mkdir -p release-assets
+            gh release download "$TAG_NAME" --dir release-assets --pattern '*' --skip-existing
+            rm -f release-assets/SHA256SUMS
+            (cd release-assets && LC_ALL=C sha256sum -- * | sort -k2 > SHA256SUMS)
+            gh release upload "$TAG_NAME" release-assets/SHA256SUMS --clobber
+          else
+            echo "SHA256SUMS aún no existe en $TAG_NAME; release.yml lo generará al finalizar."
+          fi

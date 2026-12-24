@@ -111,6 +111,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Compute and upload SHA256SUMS
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -118,13 +121,61 @@ jobs:
           TAG_NAME: ${{ needs.meta.outputs.tag_name }}
           IS_TAG: ${{ needs.meta.outputs.is_tag }}
         run: |
+          rm -rf release-assets
           mkdir -p release-assets
           gh release download "$TAG_NAME" --dir release-assets --pattern '*' --skip-existing
           rm -f release-assets/SHA256SUMS
-          (cd release-assets && sha256sum * > SHA256SUMS)
+          (cd release-assets && LC_ALL=C sha256sum -- * | sort -k2 > SHA256SUMS)
           gh release upload "$TAG_NAME" release-assets/SHA256SUMS --clobber
           if [ "$IS_TAG" = "true" ]; then
             gh release edit "$TAG_NAME" --draft=false
           else
             echo "workflow_dispatch run: leaving release $TAG_NAME as draft."
           fi
+
+      - name: Log AppImage SHA-256 and generate AUR metadata artifact
+        id: aur
+        shell: bash
+        env:
+          TAG_NAME: ${{ needs.meta.outputs.tag_name }}
+        run: |
+          # Helper step for AUR maintainers: logs the exact AppImage SHA-256 and
+          # prepares updated PKGBUILD/.SRCINFO as a workflow artifact (never pushes
+          # back to main, avoiding CI loops).
+          APPIMAGE_PATH=$(find release-assets -maxdepth 1 -type f -name '*.AppImage' | head -n 1 || true)
+          if [ -z "$APPIMAGE_PATH" ]; then
+            echo "No AppImage found in release-assets; skipping AUR helper."
+            exit 0
+          fi
+
+          APPIMAGE_NAME=$(basename "$APPIMAGE_PATH")
+          APPIMAGE_SHA256=$(sha256sum "$APPIMAGE_PATH" | awk '{print $1}')
+          echo "appimage_name=${APPIMAGE_NAME}" >> "$GITHUB_OUTPUT"
+          echo "appimage_sha256=${APPIMAGE_SHA256}" >> "$GITHUB_OUTPUT"
+          echo "AUR AppImage (${APPIMAGE_NAME}) SHA-256: ${APPIMAGE_SHA256}"
+
+          {
+            echo "### AUR Package Checksum (${TAG_NAME})"
+            echo ""
+            echo "- **File**: \`${APPIMAGE_NAME}\`"
+            echo "- **SHA-256**: \`${APPIMAGE_SHA256}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          mkdir -p aur-dist
+          cp aur-package/PKGBUILD aur-package/.SRCINFO aur-package/snapstream.desktop aur-dist/
+          APPIMAGE_SHA256="$APPIMAGE_SHA256" python3 - <<'PY'
+          import os, pathlib
+          sha = os.environ["APPIMAGE_SHA256"]
+          pkgbuild = pathlib.Path("aur-dist/PKGBUILD")
+          pkgbuild.write_text(pkgbuild.read_text().replace("'SKIP'", f"'{sha}'", 1))
+          srcinfo = pathlib.Path("aur-dist/.SRCINFO")
+          srcinfo.write_text(srcinfo.read_text().replace("sha256sums = SKIP", f"sha256sums = {sha}", 1))
+          PY
+
+      - name: Upload updated AUR metadata artifact
+        if: steps.aur.outputs.appimage_sha256 != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: aur-package-metadata
+          path: aur-dist/
+          retention-days: 30

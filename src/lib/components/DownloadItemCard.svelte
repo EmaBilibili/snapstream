@@ -11,11 +11,13 @@
     Music,
     RotateCcw,
     Search,
+    Smartphone,
     Square,
     Trash2,
     Video
   } from "lucide-svelte";
   import { downloads, isActiveStatus } from "$lib/state/downloads.svelte";
+  import { media } from "$lib/state/media.svelte";
   import type { DownloadItem } from "$lib/types";
 
   interface Props {
@@ -34,7 +36,7 @@
       case "downloading":
         return `${Math.round(item.percent)}%`;
       case "processing":
-        return item.mode === "audio" ? "Tags ID3" : "Remux";
+        return item.mode === "audio" ? "Metadatos" : "Remux";
       case "pending_sync":
         return "Esperando red";
       case "finished":
@@ -96,12 +98,24 @@
               <Monitor class="w-3 h-3" />
               <span>{item.remoteHost || "PC"}</span>
             </span>
+          {:else if item.fromRemoteClient}
+            <span
+              title="Descarga recibida desde un cliente remoto"
+              class="inline-flex items-center gap-1 rounded-md border border-indigo-400/30 bg-indigo-500/12 px-1.5 py-0.5 text-[11px] font-medium text-indigo-200 shrink-0"
+            >
+              <Smartphone class="w-3 h-3" />
+              <span>Remota</span>
+            </span>
           {/if}
         </div>
 
         <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[#a1a1aa]">
           <span class="uppercase font-medium text-[#e4e4e7]">{item.mode}</span>
-          <span class="font-tech">{item.quality}</span>
+          <span class="font-tech">
+            {item.mode === "audio"
+              ? (item.quality || media.preferredAudioFormat).toUpperCase()
+              : item.quality}
+          </span>
           {#if item.speed}
             <span class={`font-tech ${isPendingSync ? "text-amber-300" : ""}`}>· {item.speed}</span>
           {/if}

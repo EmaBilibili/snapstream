@@ -3,6 +3,8 @@ import {
   cancelRemoteDownload as cancelRemoteDownloadIpc,
   getRemoteDownloads,
   listenDownloadProgress,
+  listenRemoteDownloadQueued,
+  listLocalRemoteDownloads,
   openPathInFileManager,
   sendRemoteDownload as sendRemoteDownloadIpc,
   startDownload as startLocalDownloadIpc
@@ -12,7 +14,8 @@ import type {
   DownloadMode,
   DownloadProgressEvent,
   DownloadStatus,
-  QueueFilter
+  QueueFilter,
+  RemoteDownloadStatus
 } from "$lib/types";
 import { extractErrorMessage, isNetworkOrTimeoutError, truncateText } from "$lib/utils/format";
 import { readStorageJson, removeStorage, writeStorageJson } from "$lib/utils/storage";
@@ -94,6 +97,7 @@ function sanitizeStoredItem(raw: Partial<DownloadItem>): DownloadItem | null {
     eta: raw.eta ?? "",
     status,
     isRemote: Boolean(raw.isRemote),
+    fromRemoteClient: Boolean(raw.fromRemoteClient),
     remoteHost: raw.remoteHost,
     outputPath: raw.outputPath,
     filename: raw.filename,
@@ -128,6 +132,7 @@ class DownloadsStore {
   isFlushingOutbox = $state(false);
 
   private unlistenProgress: UnlistenFn | null = null;
+  private unlistenRemoteQueued: UnlistenFn | null = null;
   private remotePollTimer: ReturnType<typeof setTimeout> | null = null;
   private outboxTimer: ReturnType<typeof setTimeout> | null = null;
   private isPollingRemote = false;
@@ -314,6 +319,106 @@ class DownloadsStore {
     writeStorageJson(HISTORY_KEY, trimmed);
   }
 
+  private isAndroidClient(): boolean {
+    if (settings.environment?.os === "android") return true;
+    return typeof navigator !== "undefined" && /android/i.test(navigator.userAgent);
+  }
+
+  private remoteStatusToLocalItem(entry: RemoteDownloadStatus): DownloadItem {
+    return {
+      id: entry.id,
+      url: entry.url,
+      title: entry.title,
+      thumbnail: entry.thumbnail,
+      mode: entry.mode,
+      quality: entry.quality,
+      percent: typeof entry.percent === "number" ? entry.percent : 0,
+      speed: entry.speed ?? "",
+      eta: entry.eta ?? "",
+      status: entry.status,
+      isRemote: false,
+      fromRemoteClient: true,
+      outputPath: entry.output_path ?? undefined,
+      errorMsg: entry.error_message ?? undefined,
+      skippedReason: entry.skipped_reason ?? undefined,
+      createdAt: Date.now()
+    };
+  }
+
+  private upsertIncomingRemoteJob(entry: RemoteDownloadStatus, notify: boolean): void {
+    const idx = this.items.findIndex((d) => d.id === entry.id);
+    if (idx !== -1) {
+      const current = this.items[idx];
+      const updated = [...this.items];
+      updated[idx] = {
+        ...current,
+        percent: typeof entry.percent === "number" ? entry.percent : current.percent,
+        speed: entry.speed ?? current.speed,
+        eta: entry.eta ?? current.eta,
+        status: entry.status,
+        isRemote: false,
+        fromRemoteClient: true,
+        outputPath: entry.output_path ?? current.outputPath,
+        errorMsg: entry.error_message ?? current.errorMsg,
+        skippedReason: entry.skipped_reason ?? current.skippedReason
+      };
+      this.items = updated;
+      this.saveHistory();
+      return;
+    }
+
+    const mapped = this.remoteStatusToLocalItem(entry);
+    this.items = [mapped, ...this.items];
+    this.saveHistory();
+    if (notify) {
+      toast.info(`Descarga remota recibida: ${truncateText(entry.title, 32)}`);
+    }
+  }
+
+  private async hydrateLocalRemoteDownloads(): Promise<void> {
+    if (this.isAndroidClient()) return;
+    try {
+      const incoming = await listLocalRemoteDownloads();
+      if (!incoming || incoming.length === 0) return;
+
+      const byId = new Map<string, RemoteDownloadStatus>(incoming.map((r) => [r.id, r]));
+      let changed = false;
+
+      const updatedExisting = this.items.map((item) => {
+        const live = byId.get(item.id);
+        if (!live) return item;
+        byId.delete(item.id);
+        changed = true;
+        return {
+          ...item,
+          percent: typeof live.percent === "number" ? live.percent : item.percent,
+          speed: live.speed ?? item.speed,
+          eta: live.eta ?? item.eta,
+          status: live.status,
+          isRemote: false,
+          fromRemoteClient: true,
+          outputPath: live.output_path ?? item.outputPath,
+          errorMsg: live.error_message ?? item.errorMsg,
+          skippedReason: live.skipped_reason ?? item.skippedReason
+        };
+      });
+
+      const missing: DownloadItem[] = [];
+      for (const entry of incoming) {
+        if (byId.has(entry.id)) {
+          missing.push(this.remoteStatusToLocalItem(entry));
+        }
+      }
+
+      if (missing.length > 0 || changed) {
+        this.items = [...missing, ...updatedExisting];
+        this.saveHistory();
+      }
+    } catch {
+      // Ignore in non-Tauri browser preview or if server isn't running
+    }
+  }
+
   async init(): Promise<void> {
     this.loadHistory();
     if (!this.listenersAttached && typeof window !== "undefined") {
@@ -330,12 +435,26 @@ class DownloadsStore {
     } catch {
       // Ignore in non-Tauri browser preview
     }
+    if (!this.isAndroidClient()) {
+      try {
+        this.unlistenRemoteQueued = await listenRemoteDownloadQueued((item) => {
+          this.upsertIncomingRemoteJob(item, true);
+        });
+      } catch {
+        // Ignore in non-Tauri browser preview
+      }
+      await this.hydrateLocalRemoteDownloads();
+    }
   }
 
   destroy(): void {
     if (this.unlistenProgress) {
       this.unlistenProgress();
       this.unlistenProgress = null;
+    }
+    if (this.unlistenRemoteQueued) {
+      this.unlistenRemoteQueued();
+      this.unlistenRemoteQueued = null;
     }
     if (this.listenersAttached && typeof window !== "undefined") {
       window.removeEventListener("online", this.handleOnline);
@@ -824,6 +943,25 @@ class DownloadsStore {
   }
 
   clearAll(): void {
+    const activeToCancel = this.items.filter((d) => isActiveStatus(d.status));
+    for (const item of activeToCancel) {
+      if (item.isRemote) {
+        const host = item.remoteHost || settings.remotePcIp.trim();
+        if (host) {
+          void cancelRemoteDownloadIpc(
+            host,
+            item.id,
+            settings.remoteToken.trim() || undefined
+          ).catch(() => {
+            // Best-effort cancellation before clearing queue
+          });
+        }
+      } else {
+        void cancelLocalDownloadIpc(item.id).catch(() => {
+          // Best-effort cancellation before clearing queue
+        });
+      }
+    }
     this.items = [];
     this.outbox = [];
     removeStorage(HISTORY_KEY);
@@ -831,7 +969,11 @@ class DownloadsStore {
     removeStorage(OUTBOX_KEY);
     this.stopRemotePolling();
     this.stopOutboxTimer();
-    toast.info("Cola vaciada");
+    toast.info(
+      activeToCancel.length > 0
+        ? "Descargas activas canceladas y cola vaciada"
+        : "Cola vaciada"
+    );
   }
 
   async openItem(item: DownloadItem): Promise<void> {

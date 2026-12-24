@@ -1,5 +1,6 @@
 <script lang="ts">
   import { open as openDialog } from "@tauri-apps/plugin-dialog";
+  import { renderSVG } from "uqr";
   import {
     Check,
     Copy,
@@ -7,7 +8,11 @@
     Eye,
     EyeOff,
     FolderOpen,
+    Globe,
+    Link2,
     Loader2,
+    Power,
+    QrCode,
     RefreshCw,
     Save,
     Server,
@@ -16,6 +21,7 @@
   import { settings } from "$lib/state/settings.svelte";
   import { toast } from "$lib/state/toast.svelte";
   import { copyToClipboard } from "$lib/utils/clipboard";
+  import { buildPairingUri } from "$lib/utils/pairing";
   import Modal from "../ui/Modal.svelte";
 
   interface Props {
@@ -27,10 +33,13 @@
 
   let copiedKey = $state<string | null>(null);
   let showToken = $state(false);
+  let showQr = $state(false);
   let confirmRotate = $state(false);
 
   // Isolated draft state for server & Navidrome config
   let draftRemoteDir = $state("");
+  let draftRemoteVideoDir = $state("");
+  let draftPublicUrl = $state("");
   let draftNavidromeUrl = $state("");
   let draftNavidromeUser = $state("");
   let draftNavidromePassword = $state("");
@@ -41,6 +50,8 @@
   function syncDraftFromConfig() {
     const cfg = settings.serverConfig;
     draftRemoteDir = cfg?.remote_download_dir ?? settings.serverInfo?.default_remote_dir ?? "";
+    draftRemoteVideoDir = cfg?.remote_video_dir ?? "";
+    draftPublicUrl = cfg?.public_url ?? "";
     draftNavidromeUrl = cfg?.navidrome_url ?? "";
     draftNavidromeUser = cfg?.navidrome_user ?? "";
     draftNavidromePassword = "";
@@ -52,9 +63,14 @@
       if (!seededForOpen) {
         seededForOpen = true;
         showNavPassword = false;
+        showQr = false;
         confirmRotate = false;
         syncDraftFromConfig();
-        void settings.refreshServerConfig().then(() => {
+        void Promise.allSettled([
+          settings.refreshServerInfo(),
+          settings.refreshServerConfig(),
+          settings.refreshAutostart()
+        ]).then(() => {
           if (open) {
             syncDraftFromConfig();
           }
@@ -88,7 +104,7 @@
       const selected = await openDialog({
         directory: true,
         multiple: false,
-        title: "Seleccionar carpeta de descargas remota"
+        title: "Seleccionar carpeta remota de audio"
       });
       if (typeof selected === "string" && selected.trim()) {
         draftRemoteDir = selected.trim();
@@ -98,9 +114,26 @@
     }
   }
 
+  async function pickRemoteVideoFolder() {
+    try {
+      const selected = await openDialog({
+        directory: true,
+        multiple: false,
+        title: "Seleccionar carpeta remota de video/imagen"
+      });
+      if (typeof selected === "string" && selected.trim()) {
+        draftRemoteVideoDir = selected.trim();
+      }
+    } catch {
+      toast.warning("No se pudo abrir el selector de carpetas");
+    }
+  }
+
   async function handleSaveServerConfig() {
     const ok = await settings.saveServerConfig({
       remoteDownloadDir: draftRemoteDir.trim(),
+      remoteVideoDir: draftRemoteVideoDir.trim(),
+      publicUrl: draftPublicUrl.trim(),
       navidromeUrl: draftNavidromeUrl.trim(),
       navidromeUser: draftNavidromeUser.trim(),
       navidromePassword: draftNavidromePassword.length > 0 ? draftNavidromePassword : null,
@@ -112,8 +145,45 @@
   }
 
   let interfaces = $derived(settings.serverInfo?.ips ?? []);
+  let serverRunning = $derived(Boolean(settings.serverInfo?.running));
+  let isDesktop = $derived(settings.environment?.os !== "android");
   let hasSavedNavPassword = $derived(Boolean(settings.serverConfig?.has_navidrome_password));
   let navidromeConfigured = $derived(Boolean(settings.serverConfig?.navidrome_configured));
+
+  let primaryLanIp = $derived.by(() => {
+    const lanIface = interfaces.find((iface) => iface.kind === "lan");
+    if (lanIface?.ip) return lanIface.ip;
+    const fallback = settings.serverInfo?.ip ?? "";
+    const tsIface = interfaces.find((iface) => iface.kind === "tailscale");
+    if (fallback && fallback !== tsIface?.ip) return fallback;
+    return "";
+  });
+
+  let primaryTailscaleIp = $derived(
+    interfaces.find((iface) => iface.kind === "tailscale")?.ip ?? ""
+  );
+
+  let pairingUri = $derived.by(() => {
+    const token = settings.serverInfo?.token ?? "";
+    if (!token) return "";
+    return buildPairingUri({
+      lan: primaryLanIp,
+      pub: draftPublicUrl.trim() || settings.serverConfig?.public_url || "",
+      ts: primaryTailscaleIp,
+      token
+    });
+  });
+
+  let qrSvg = $derived.by(() => {
+    if (!showQr || !pairingUri) return "";
+    return renderSVG(pairingUri, {
+      ecc: "M",
+      border: 2,
+      pixelSize: 6,
+      whiteColor: "#ffffff",
+      blackColor: "#090b11"
+    });
+  });
 </script>
 
 <Modal
@@ -124,7 +194,13 @@
   {onclose}
 >
   {#snippet icon()}
-    <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/12 text-emerald-300">
+    <div
+      class={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border ${
+        serverRunning
+          ? "border-emerald-500/30 bg-emerald-500/12 text-emerald-300"
+          : "border-rose-500/30 bg-rose-500/12 text-rose-300"
+      }`}
+    >
       <Server class="w-5 h-5" />
     </div>
   {/snippet}
@@ -135,9 +211,17 @@
       <div class="grid grid-cols-2 gap-2.5">
         <div class="studio-elevated px-3.5 py-2.5">
           <div class="text-[11px] text-[#a1a1aa]">Estado</div>
-          <div class="mt-1 flex items-center gap-1.5 text-xs font-semibold text-emerald-300">
-            <span class="h-2 w-2 rounded-full bg-emerald-400 animate-pulse"></span>
-            <span>{settings.serverInfo.running ? "Escuchando" : "Detenido"}</span>
+          <div
+            class={`mt-1 flex items-center gap-1.5 text-xs font-semibold ${
+              serverRunning ? "text-emerald-300" : "text-rose-300"
+            }`}
+          >
+            <span
+              class={`h-2 w-2 rounded-full ${
+                serverRunning ? "bg-emerald-400 animate-pulse" : "bg-rose-400"
+              }`}
+            ></span>
+            <span>{serverRunning ? "Escuchando" : "Detenido"}</span>
           </div>
         </div>
         <div class="studio-elevated px-3.5 py-2.5">
@@ -147,6 +231,65 @@
           </div>
         </div>
       </div>
+
+      <!-- Quick Pairing (QR + Single URI) -->
+      {#if pairingUri}
+        <div class="space-y-2.5 rounded-xl border border-indigo-400/25 bg-[#0d1018]/95 p-3.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="min-w-0">
+              <div class="inline-flex items-center gap-1.5 text-xs font-semibold text-[#f4f4f5]">
+                <QrCode class="w-4 h-4 text-indigo-300" />
+                <span>Emparejamiento rápido</span>
+              </div>
+              <p class="text-[11px] text-[#a1a1aa] mt-0.5">
+                Incluye LAN{draftPublicUrl.trim() || settings.serverConfig?.public_url ? ", HTTPS" : ""}{primaryTailscaleIp ? ", Tailscale" : ""} y tu token en un solo enlace.
+              </p>
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onclick={() => (showQr = !showQr)}
+                class="inline-flex items-center gap-1 rounded-lg border border-white/12 bg-white/6 hover:bg-white/12 px-2.5 py-1.5 text-[11px] font-medium text-[#f4f4f5] transition-colors cursor-pointer"
+              >
+                {#if showQr}
+                  <EyeOff class="w-3.5 h-3.5" />
+                  <span>Ocultar QR</span>
+                {:else}
+                  <QrCode class="w-3.5 h-3.5 text-indigo-300" />
+                  <span>Mostrar QR</span>
+                {/if}
+              </button>
+              <button
+                type="button"
+                onclick={() => copyValue("pairing", pairingUri, "Enlace de emparejamiento")}
+                class="inline-flex items-center gap-1 rounded-lg border border-indigo-400/40 bg-indigo-500/20 hover:bg-indigo-500/30 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-100 transition-colors cursor-pointer"
+              >
+                {#if copiedKey === "pairing"}
+                  <Check class="w-3.5 h-3.5 text-emerald-300" />
+                  <span>Copiado</span>
+                {:else}
+                  <Link2 class="w-3.5 h-3.5" />
+                  <span>Copiar enlace de emparejamiento</span>
+                {/if}
+              </button>
+            </div>
+          </div>
+
+          {#if showQr && qrSvg}
+            <div class="flex flex-col items-center gap-2 rounded-xl border border-white/10 bg-[#090b11] p-3.5">
+              <div
+                class="rounded-xl bg-white p-2 shadow-lg [&>svg]:block [&>svg]:h-44 [&>svg]:w-44"
+                aria-label="Código QR de emparejamiento de SnapStream"
+              >
+                {@html qrSvg}
+              </div>
+              <span class="text-[11px] text-amber-200/90 text-center">
+                Este QR contiene tu token de acceso. Escanea o copia el enlace en tu móvil.
+              </span>
+            </div>
+          {/if}
+        </div>
+      {/if}
 
       <!-- Interfaces -->
       <div class="space-y-2">
@@ -301,10 +444,10 @@
           {/if}
         </div>
 
-        <!-- Remote download folder -->
+        <!-- Remote audio download folder -->
         <div class="space-y-1">
           <label for="server-remote-dir" class="block text-[11px] font-medium text-[#e4e4e7]">
-            Carpeta de descargas remota
+            Carpeta remota de audio / música
           </label>
           <div class="flex gap-2">
             <input
@@ -324,6 +467,46 @@
               <span>Elegir</span>
             </button>
           </div>
+        </div>
+
+        <!-- Remote video/image download folder -->
+        <div class="space-y-1">
+          <label for="server-remote-video-dir" class="block text-[11px] font-medium text-[#e4e4e7]">
+            Carpeta remota de video/imagen
+          </label>
+          <div class="flex gap-2">
+            <input
+              id="server-remote-video-dir"
+              type="text"
+              bind:value={draftRemoteVideoDir}
+              placeholder={settings.serverConfig?.effective_remote_video_dir || settings.serverInfo.default_remote_dir}
+              class="flex-1 rounded-lg border border-white/10 bg-[#090b11] px-3 py-1.5 font-tech text-xs text-[#f4f4f5] placeholder-[#94a3b8] focus:border-indigo-400/70 focus:outline-none min-w-0"
+            />
+            <button
+              type="button"
+              onclick={pickRemoteVideoFolder}
+              class="inline-flex items-center gap-1 rounded-lg border border-white/12 bg-white/6 hover:bg-white/12 px-2.5 py-1.5 text-[11px] font-medium text-[#f4f4f5] transition-colors cursor-pointer shrink-0"
+              title="Elegir carpeta de video/imagen"
+            >
+              <FolderOpen class="w-3.5 h-3.5" />
+              <span>Elegir</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Public HTTPS URL (for QR) -->
+        <div class="space-y-1">
+          <label for="server-public-url" class="flex items-center gap-1.5 text-[11px] font-medium text-[#e4e4e7]">
+            <Globe class="w-3.5 h-3.5 text-indigo-300" />
+            <span>Dominio HTTPS público (para QR)</span>
+          </label>
+          <input
+            id="server-public-url"
+            type="url"
+            bind:value={draftPublicUrl}
+            placeholder="https://snap.tu-dominio.duckdns.org"
+            class="w-full rounded-lg border border-white/10 bg-[#090b11] px-3 py-1.5 font-tech text-xs text-[#f4f4f5] placeholder-[#94a3b8] focus:border-indigo-400/70 focus:outline-none"
+          />
         </div>
 
         <!-- Navidrome URL -->
@@ -409,6 +592,40 @@
             ></span>
           </button>
         </div>
+
+        <!-- Desktop Autostart toggle -->
+        {#if isDesktop}
+          <div class="flex items-center justify-between gap-3 rounded-lg border border-white/8 bg-[#090b11] px-3 py-2">
+            <div class="min-w-0">
+              <div class="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#e4e4e7]">
+                <Power class="w-3.5 h-3.5 text-indigo-300" />
+                <span>Inicio automático minimizado en bandeja</span>
+              </div>
+              <div class="text-[10px] text-[#94a3b8]">
+                Lanza SnapStream en segundo plano al iniciar sesión para recibir descargas al instante.
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={settings.autostartEnabled}
+              aria-label="Activar inicio automático minimizado en bandeja"
+              disabled={settings.isTogglingAutostart}
+              onclick={() => void settings.toggleAutostart()}
+              class={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors cursor-pointer disabled:opacity-50 ${
+                settings.autostartEnabled
+                  ? "border-indigo-400/60 bg-indigo-500/80"
+                  : "border-white/15 bg-white/10"
+              }`}
+            >
+              <span
+                class={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
+                  settings.autostartEnabled ? "translate-x-4" : "translate-x-0.5"
+                }`}
+              ></span>
+            </button>
+          </div>
+        {/if}
 
         <!-- Action buttons -->
         <div class="flex flex-wrap items-center justify-end gap-2 pt-0.5">

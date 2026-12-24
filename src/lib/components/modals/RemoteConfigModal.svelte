@@ -2,10 +2,12 @@
   import {
     AlertTriangle,
     Check,
+    Clipboard,
     Eye,
     EyeOff,
     Globe,
     KeyRound,
+    Link2,
     Loader2,
     Monitor,
     Radio,
@@ -14,8 +16,11 @@
   } from "lucide-svelte";
   import { pingRemoteServer } from "$lib/ipc/client";
   import { settings } from "$lib/state/settings.svelte";
+  import { toast } from "$lib/state/toast.svelte";
   import type { NetworkPreset } from "$lib/types";
+  import { readFromClipboard } from "$lib/utils/clipboard";
   import { extractErrorMessage } from "$lib/utils/format";
+  import { parsePairingUri } from "$lib/utils/pairing";
   import Modal from "../ui/Modal.svelte";
 
   interface Props {
@@ -33,6 +38,8 @@
   let draftPreset = $state<NetworkPreset>("auto");
   let draftToken = $state("");
   let showToken = $state(false);
+  let showManualPairInput = $state(false);
+  let manualPairInput = $state("");
   let testStatus = $state<{
     kind: "idle" | "testing" | "ok" | "auth-error" | "error";
     message: string;
@@ -46,9 +53,44 @@
       draftPreset = settings.remoteNetworkPreset;
       draftToken = settings.remoteToken;
       showToken = false;
+      showManualPairInput = false;
+      manualPairInput = "";
       testStatus = { kind: "idle", message: "" };
     }
   });
+
+  function applyPairingUri(raw: string): boolean {
+    const parsed = parsePairingUri(raw);
+    if (!parsed) {
+      testStatus = {
+        kind: "error",
+        message: "Enlace de emparejamiento inválido. Debe comenzar con snapstream://pair?..."
+      };
+      return false;
+    }
+    draftLocalIp = parsed.localIp;
+    draftPublicUrl = parsed.publicUrl;
+    draftTailscaleIp = parsed.tailscaleIp;
+    draftToken = parsed.token;
+    draftPreset = "auto";
+    showManualPairInput = false;
+    manualPairInput = "";
+    toast.success("Enlace de emparejamiento aplicado. Probando conexión…");
+    void runPresetTest();
+    return true;
+  }
+
+  async function handlePastePairingLink() {
+    const text = await readFromClipboard();
+    if (!text) {
+      showManualPairInput = true;
+      toast.info("No se pudo leer el portapapeles. Pega el enlace manualmente abajo.");
+      return;
+    }
+    if (!applyPairingUri(text)) {
+      showManualPairInput = true;
+    }
+  }
 
   let hasAnyDraftEndpoint = $derived(
     Boolean(draftLocalIp.trim() || draftPublicUrl.trim() || draftTailscaleIp.trim())
@@ -193,6 +235,47 @@
   {/snippet}
 
   <div class="space-y-4">
+    <!-- Quick Pairing Link Import -->
+    <div class="space-y-2 rounded-xl border border-indigo-400/25 bg-indigo-500/8 p-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-2 min-w-0">
+          <Link2 class="w-4 h-4 shrink-0 text-indigo-300" />
+          <span class="text-xs font-medium text-indigo-100">
+            Emparejamiento en 1 toque
+          </span>
+        </div>
+        <button
+          type="button"
+          onclick={handlePastePairingLink}
+          class="inline-flex items-center gap-1.5 rounded-lg border border-indigo-400/40 bg-indigo-500/20 hover:bg-indigo-500/30 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-100 transition-colors cursor-pointer shrink-0"
+        >
+          <Clipboard class="w-3.5 h-3.5" />
+          <span>Pegar enlace de emparejamiento</span>
+        </button>
+      </div>
+
+      {#if showManualPairInput}
+        <div class="flex gap-2 pt-0.5">
+          <input
+            type="text"
+            bind:value={manualPairInput}
+            placeholder="snapstream://pair?lan=...&t=..."
+            aria-label="Enlace de emparejamiento"
+            onkeydown={(e) => e.key === "Enter" && applyPairingUri(manualPairInput)}
+            class="flex-1 rounded-lg border border-white/12 bg-[#090b11] px-2.5 py-1.5 font-tech text-xs text-[#f4f4f5] placeholder-[#94a3b8] focus:border-indigo-400/70 focus:outline-none min-w-0"
+          />
+          <button
+            type="button"
+            onclick={() => applyPairingUri(manualPairInput)}
+            disabled={!manualPairInput.trim()}
+            class="rounded-lg border border-indigo-400/40 bg-indigo-500/20 hover:bg-indigo-500/30 px-3 py-1.5 text-xs font-semibold text-indigo-100 transition-colors cursor-pointer disabled:opacity-40 shrink-0"
+          >
+            Aplicar
+          </button>
+        </div>
+      {/if}
+    </div>
+
     <!-- Active preset switcher -->
     <div class="space-y-1.5">
       <span class="block text-xs font-medium text-[#e4e4e7]">Perfil activo</span>
