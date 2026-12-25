@@ -457,7 +457,7 @@ export async function getAppVersion(): Promise<string> {
   try {
     return await getVersion();
   } catch {
-    return "0.6.3";
+    return "0.6.4";
   }
 }
 

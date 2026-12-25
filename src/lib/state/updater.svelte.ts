@@ -17,11 +17,12 @@ export interface RecommendedAsset {
 }
 
 class UpdaterStore {
-  currentVersion = $state("0.6.3");
+  currentVersion = $state("0.6.4");
   latestRelease = $state<ReleaseInfo | null>(null);
   isChecking = $state(false);
   updateError = $state<string | null>(null);
   showModal = $state(false);
+  private resolvedOsState = $state<PlatformOs | undefined>(undefined);
 
   nativeState = $state<NativeUpdateState>({
     available: false,
@@ -36,7 +37,10 @@ class UpdaterStore {
   hasUpdate = $derived.by(() => {
     if (this.nativeState.available) return true;
     if (!this.latestRelease) return false;
-    return isNewerVersion(this.latestRelease.tag_name, this.currentVersion);
+    return (
+      isNewerVersion(this.latestRelease.tag_name, this.currentVersion) &&
+      this.isReleaseReadyForOs(this.resolvedOsState, this.latestRelease)
+    );
   });
 
   async init(): Promise<void> {
@@ -49,6 +53,14 @@ class UpdaterStore {
       return "android";
     }
     return undefined;
+  }
+
+  isReleaseReadyForOs(os: PlatformOs | undefined, release: ReleaseInfo): boolean {
+    const resolvedOs = this.resolveOs(os);
+    if (resolvedOs === "android") {
+      return Boolean(release.apk_url);
+    }
+    return true;
   }
 
   getRecommendedAsset(os: PlatformOs | undefined, release: ReleaseInfo): RecommendedAsset {
@@ -105,10 +117,11 @@ class UpdaterStore {
     if (this.isChecking) return;
     this.isChecking = true;
     this.updateError = null;
+    this.resolvedOsState = this.resolveOs(os);
 
     try {
       const [nativeResult, releaseResult] = await Promise.allSettled([
-        checkNativeUpdate(this.resolveOs(os)),
+        checkNativeUpdate(this.resolvedOsState),
         checkLatestRelease()
       ]);
 

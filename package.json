@@ -1,6 +1,6 @@
 {
   "name": "snapstream",
-  "version": "0.6.3",
+  "version": "0.6.4",
   "description": "Descargador multimedia y gestor de música multiplataforma basado en Tauri v2, Svelte 5 y yt-dlp",
   "type": "module",
   "scripts": {

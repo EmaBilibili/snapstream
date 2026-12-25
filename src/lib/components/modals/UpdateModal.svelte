@@ -31,6 +31,10 @@
   let releaseIsNewer = $derived(
     release ? isNewerVersion(release.tag_name, updater.currentVersion) : false
   );
+  let releaseReady = $derived(
+    release ? updater.isReleaseReadyForOs(settings.environment?.os, release) : false
+  );
+  let releaseIsNewerAndReady = $derived(releaseIsNewer && releaseReady);
   let primaryAsset = $derived(
     release ? updater.getRecommendedAsset(settings.environment?.os, release) : null
   );
@@ -61,12 +65,22 @@
         <AlertTriangle class="w-4 h-4 shrink-0 text-rose-400 mt-0.5" />
         <span>{updater.updateError}</span>
       </div>
-    {:else if updater.nativeState.available || releaseIsNewer}
+    {:else if updater.nativeState.available || releaseIsNewerAndReady}
       <div class="flex items-center gap-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/12 p-3 text-xs text-emerald-200">
         <Check class="w-4 h-4 shrink-0 text-emerald-400 stroke-[2.5]" />
         <span>
           Nueva versión disponible: <strong class="font-tech text-white">{displayVersion}</strong>
         </span>
+      </div>
+    {:else if release && releaseIsNewer && !releaseReady}
+      <div class="flex items-start gap-2.5 rounded-xl border border-white/10 bg-white/5 p-3 text-xs text-[#e4e4e7]">
+        <Check class="w-4 h-4 shrink-0 text-emerald-400 mt-0.5" />
+        <div class="space-y-1">
+          <div>Tienes instalada la última versión disponible para este dispositivo.</div>
+          <div class="text-[11px] text-[#a1a1aa]">
+            La versión <strong class="font-tech text-[#e4e4e7]">{release.tag_name}</strong> aún se está compilando en GitHub Actions; volvé a probar en unos minutos.
+          </div>
+        </div>
       </div>
     {:else if release}
       <div class="flex items-center gap-2.5 rounded-xl border border-white/10 bg-white/5 p-3 text-xs text-[#e4e4e7]">
@@ -140,7 +154,7 @@
             <span>Actualizar ahora a v{updater.nativeState.version}</span>
           {/if}
         </button>
-      {:else if primaryAsset}
+      {:else if primaryAsset && (!releaseIsNewer || releaseReady)}
         <button
           type="button"
           onclick={() => openExternal(primaryAsset.url)}

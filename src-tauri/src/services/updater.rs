@@ -77,6 +77,78 @@ pub fn parse_release_json(json: &serde_json::Value) -> ReleaseInfo {
     }
 }
 
+/// Extracts the release tag from a GitHub `/releases/tag/<tag>` redirect URL.
+pub fn parse_tag_from_release_url(url: &str) -> Option<String> {
+    let (_, after) = url.split_once("/releases/tag/")?;
+    let trimmed = after
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(after)
+        .trim_end_matches('/')
+        .trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+async fn fetch_latest_release_via_web_fallback(client: &reqwest::Client) -> AppResult<ReleaseInfo> {
+    let latest_url = format!("https://github.com/{GITHUB_REPO}/releases/latest");
+    let res = client
+        .get(&latest_url)
+        .timeout(Duration::from_secs(GITHUB_API_TIMEOUT_SECS))
+        .header(
+            "User-Agent",
+            format!("snapstream-app/{}", env!("CARGO_PKG_VERSION")),
+        )
+        .send()
+        .await
+        .map_err(|e| AppError::Network(format!("Error conectando con GitHub Releases: {e}")))?;
+
+    if !res.status().is_success() {
+        return Err(AppError::Network(format!(
+            "GitHub Releases respondió con código {}",
+            res.status()
+        )));
+    }
+
+    let final_url = res.url().as_str().to_string();
+    let tag_name = parse_tag_from_release_url(&final_url).ok_or_else(|| {
+        AppError::Network("No se pudo determinar la última versión desde GitHub".to_string())
+    })?;
+
+    let candidate_apk =
+        format!("https://github.com/{GITHUB_REPO}/releases/download/{tag_name}/SnapStream-arm64-v8a-release.apk");
+    let apk_url = match client
+        .head(&candidate_apk)
+        .timeout(Duration::from_secs(8))
+        .header(
+            "User-Agent",
+            format!("snapstream-app/{}", env!("CARGO_PKG_VERSION")),
+        )
+        .send()
+        .await
+    {
+        Ok(head_res) if head_res.status().is_success() => Some(candidate_apk),
+        _ => None,
+    };
+
+    Ok(ReleaseInfo {
+        name: format!("SnapStream {tag_name}"),
+        html_url: format!("https://github.com/{GITHUB_REPO}/releases/tag/{tag_name}"),
+        tag_name,
+        published_at: None,
+        body: None,
+        apk_url,
+        appimage_url: None,
+        deb_url: None,
+        rpm_url: None,
+        exe_url: None,
+        msi_url: None,
+    })
+}
+
 pub async fn fetch_latest_release(client: &reqwest::Client) -> AppResult<ReleaseInfo> {
     let url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest");
     let res = client
@@ -91,10 +163,17 @@ pub async fn fetch_latest_release(client: &reqwest::Client) -> AppResult<Release
         .await
         .map_err(|e| AppError::Network(format!("Error conectando con GitHub Releases: {e}")))?;
 
-    if !res.status().is_success() {
+    let status = res.status();
+    if status == reqwest::StatusCode::FORBIDDEN
+        || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || status.is_server_error()
+    {
+        return fetch_latest_release_via_web_fallback(client).await;
+    }
+
+    if !status.is_success() {
         return Err(AppError::Network(format!(
-            "GitHub API respondió con código {}",
-            res.status()
+            "GitHub API respondió con código {status}"
         )));
     }
 
@@ -138,5 +217,38 @@ mod tests {
         assert_eq!(info.rpm_url.as_deref(), Some("https://example.com/a.rpm"));
         assert_eq!(info.exe_url.as_deref(), Some("https://example.com/a.exe"));
         assert_eq!(info.msi_url.as_deref(), Some("https://example.com/a.msi"));
+    }
+
+    #[test]
+    fn parses_tag_from_github_release_redirect_url() {
+        assert_eq!(
+            parse_tag_from_release_url(
+                "https://github.com/EmaBilibili/snapstream/releases/tag/v0.6.3"
+            )
+            .as_deref(),
+            Some("v0.6.3")
+        );
+        assert_eq!(
+            parse_tag_from_release_url(
+                "https://github.com/EmaBilibili/snapstream/releases/tag/v0.6.4/"
+            )
+            .as_deref(),
+            Some("v0.6.4")
+        );
+        assert_eq!(
+            parse_tag_from_release_url(
+                "https://github.com/EmaBilibili/snapstream/releases/tag/v1.0.0?foo=bar#top"
+            )
+            .as_deref(),
+            Some("v1.0.0")
+        );
+        assert!(parse_tag_from_release_url(
+            "https://github.com/EmaBilibili/snapstream/releases/latest"
+        )
+        .is_none());
+        assert!(parse_tag_from_release_url(
+            "https://github.com/EmaBilibili/snapstream/releases/tag/"
+        )
+        .is_none());
     }
 }
