@@ -27,6 +27,7 @@ export interface ServerConfigView {
   rate_limit: string | null;
   organize_by_artist_album: boolean;
   apply_replaygain: boolean;
+  cookies_browser?: string | null;
 }
 
 export interface SaveServerConfigArgs {
@@ -44,6 +45,7 @@ export interface SaveServerConfigArgs {
   rateLimit?: string | null;
   organizeByArtistAlbum?: boolean;
   applyReplaygain?: boolean;
+  cookiesBrowser?: string;
 }
 
 export interface NavidromeScanResult {

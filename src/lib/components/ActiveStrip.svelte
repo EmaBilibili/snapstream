@@ -12,6 +12,33 @@
   let totalVisible = $derived(downloads.activeCount + downloads.pendingSyncCount);
   let extraCount = $derived(Math.max(0, totalVisible - 1));
   let isLeadPending = $derived(leadItem?.status === "pending_sync");
+  let leadIsPlaylist = $derived(Boolean(leadItem?.speed.includes("Pista ")));
+
+  let leadProgressWidth = $derived.by(() => {
+    if (!leadItem) return 0;
+    if (leadItem.percent > 0) return Math.min(100, leadItem.percent);
+    if (leadItem.status === "processing" && !leadIsPlaylist) return 96;
+    return 6;
+  });
+
+  let leadStatusSummary = $derived.by(() => {
+    if (!leadItem) return "";
+    const speed = leadItem.speed.trim();
+    if (leadItem.status === "pending_sync") return "Esperando red";
+    if (leadItem.status === "queued") return speed ? `En cola… · ${speed}` : "En cola…";
+    if (leadItem.status === "processing") {
+      const pct = Math.round(leadItem.percent);
+      if (leadIsPlaylist || (leadItem.percent > 0 && leadItem.percent < 95)) {
+        return speed ? `${pct}% · ${speed}` : `${pct}% · Procesando…`;
+      }
+      if (speed) {
+        return leadItem.percent > 0 ? `${pct}% · ${speed}` : speed;
+      }
+      return "Procesando…";
+    }
+    const pct = `${Math.round(leadItem.percent)}%`;
+    return speed ? `${pct} · ${speed}` : pct;
+  });
 </script>
 
 {#if leadItem}
@@ -44,17 +71,17 @@
               </span>
             {/if}
           </div>
-          <div class={`font-tech text-[11px] ${isLeadPending ? "text-amber-300" : "text-[#a1a1aa]"}`}>
-            {leadItem.status === "processing"
-              ? "Procesando…"
-              : leadItem.status === "pending_sync"
-                ? "Esperando red"
-                : leadItem.status === "queued"
-                  ? "En cola…"
-                  : `${Math.round(leadItem.percent)}%`}
-            {#if !isLeadPending && leadItem.speed}
-              · {leadItem.speed}
-            {/if}
+          <div
+            class={`font-tech text-[11px] truncate ${
+              isLeadPending
+                ? "text-amber-300"
+                : leadIsPlaylist
+                  ? "text-indigo-200"
+                  : "text-[#a1a1aa]"
+            }`}
+            title={leadStatusSummary}
+          >
+            {leadStatusSummary}
           </div>
         </div>
       </div>
@@ -98,7 +125,7 @@
       <div class="h-1 w-full overflow-hidden rounded-full bg-white/8">
         <div
           class="h-full bg-gradient-to-r from-indigo-500 to-violet-500 transition-all duration-300"
-          style={`width: ${leadItem.status === "processing" ? 96 : Math.max(leadItem.status === "queued" ? 8 : 0, Math.min(100, leadItem.percent))}%`}
+          style={`width: ${leadProgressWidth}%`}
         ></div>
       </div>
     {/if}

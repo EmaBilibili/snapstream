@@ -40,6 +40,41 @@ export function isMusicPlatformUrl(url: string): boolean {
   );
 }
 
+export function isExplicitPlaylistUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    const path = parsed.pathname.toLowerCase();
+    if (path.includes("/playlist/") || path === "/playlist") {
+      return true;
+    }
+    const listParam = parsed.searchParams.get("list")?.trim() ?? "";
+    const videoParam = parsed.searchParams.get("v")?.trim() ?? "";
+    return Boolean(listParam) && !videoParam;
+  } catch {
+    const lower = trimmed.toLowerCase();
+    if (lower.includes("/playlist/") || /\/playlist(?:[/?#]|$)/.test(lower)) {
+      return true;
+    }
+    return /[?&]list=[^&]+/.test(lower) && !/[?&]v=[^&]+/.test(lower);
+  }
+}
+
+export function deriveProcessingStageLabel(speed: string): string {
+  const lower = speed.trim().toLowerCase();
+  if (!lower) return "Procesando";
+  if (lower.includes("convirtiendo")) return "Convirtiendo";
+  if (lower.includes("carátula") || lower.includes("caratula")) return "Carátula 1:1";
+  if (lower.includes("letra") || lower.includes(".lrc")) return "Letras .lrc";
+  if (lower.includes("replaygain")) return "ReplayGain";
+  if (lower.includes("metadatos")) return "Metadatos";
+  if (lower.includes("uniendo") || lower.includes("remux")) return "Uniendo";
+  if (lower.includes("sponsorblock")) return "SponsorBlock";
+  if (lower.includes("analizando")) return "Analizando";
+  return "Procesando";
+}
+
 export function truncateText(text: string, maxLen: number): string {
   if (text.length <= maxLen) return text;
   return `${text.slice(0, Math.max(0, maxLen - 1))}…`;

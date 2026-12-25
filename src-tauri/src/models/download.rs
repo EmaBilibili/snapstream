@@ -56,6 +56,20 @@ impl DownloadProgress {
         }
     }
 
+    pub fn processing_stage(id: String, percent: f32, stage: String) -> Self {
+        Self {
+            id,
+            percent,
+            speed: stage,
+            eta: String::new(),
+            status: "processing".to_string(),
+            output_path: None,
+            filename: None,
+            error_message: None,
+            skipped_reason: None,
+        }
+    }
+
     pub fn finished(id: String, output_path: String, filename: Option<String>) -> Self {
         Self {
             id,

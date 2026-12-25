@@ -40,6 +40,8 @@ pub const PROGRESS_THROTTLE_MS: u64 = 120;
 pub const YTDLP_INFO_TIMEOUT_SECS: u64 = 45;
 pub const YTDLP_SEARCH_TIMEOUT_SECS: u64 = 45;
 pub const YTDLP_DOWNLOAD_TIMEOUT_SECS: u64 = 60 * 60; // 1 hour
+pub const YTDLP_INACTIVITY_TIMEOUT_SECS: u64 = 300; // 5 minutes without stdout activity
+pub const YTDLP_PLAYLIST_MAX_TIMEOUT_SECS: u64 = 3600; // 1 hour max safety ceiling for playlists
 pub const OG_FETCH_TIMEOUT_SECS: u64 = 10;
 pub const LRCLIB_TIMEOUT_SECS: u64 = 5;
 pub const LRCLIB_MIN_SPACING_MS: u64 = 250;
@@ -62,6 +64,10 @@ pub const ALLOWED_CORS_ORIGINS: &[&str] = &[
 ];
 
 pub const ALLOWED_AUDIO_FORMATS: &[&str] = &["mp3", "m4a", "flac", "opus", "wav", "best"];
+
+pub const ALLOWED_COOKIES_BROWSERS: &[&str] = &[
+    "chrome", "chromium", "brave", "firefox", "edge", "vivaldi", "opera",
+];
 
 pub const AUDIO_EXTENSIONS: &[&str] = &["mp3", "m4a", "flac", "opus", "ogg", "wav"];
 

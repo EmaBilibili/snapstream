@@ -129,6 +129,7 @@ pub fn save_server_config(
     rate_limit: Option<String>,
     organize_by_artist_album: Option<bool>,
     apply_replaygain: Option<bool>,
+    cookies_browser: Option<String>,
 ) -> AppResult<ServerConfigView> {
     state.update_server_config(ServerConfigPatch {
         remote_download_dir,
@@ -145,6 +146,7 @@ pub fn save_server_config(
         rate_limit,
         organize_by_artist_album,
         apply_replaygain,
+        cookies_browser,
     })
 }
 

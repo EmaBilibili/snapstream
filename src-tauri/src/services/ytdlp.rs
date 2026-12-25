@@ -8,7 +8,8 @@ use tokio::process::Command;
 
 use crate::config::{
     MAX_PLAYLIST_ENTRIES, MAX_SEARCH_RESULTS, PROGRESS_THROTTLE_MS, YTDLP_DOWNLOAD_TIMEOUT_SECS,
-    YTDLP_INFO_TIMEOUT_SECS, YTDLP_SEARCH_TIMEOUT_SECS,
+    YTDLP_INACTIVITY_TIMEOUT_SECS, YTDLP_INFO_TIMEOUT_SECS, YTDLP_PLAYLIST_MAX_TIMEOUT_SECS,
+    YTDLP_SEARCH_TIMEOUT_SECS,
 };
 use crate::error::{AppError, AppResult};
 use crate::models::{
@@ -22,12 +23,16 @@ use crate::services::metadata::extract_og_metadata;
 use crate::services::security::{
     is_explicit_playlist_url, is_private_youtube_playlist, is_youtube_host, normalize_social_url,
     sanitize_custom_metadata_field, sanitize_filename_segment, validate_audio_format,
-    validate_media_url, validate_rate_limit,
+    validate_cookies_browser, validate_media_url, validate_rate_limit,
 };
 use crate::state::{ActiveDownloadHandle, AppState};
 
 #[derive(Debug, PartialEq)]
 pub enum ParsedYtdlpLine {
+    PlaylistItem {
+        current: u32,
+        total: u32,
+    },
     Destination(String),
     AlreadyDownloaded(Option<String>),
     Progress {
@@ -35,20 +40,74 @@ pub enum ParsedYtdlpLine {
         speed: String,
         eta: String,
     },
+    Stage(String),
     Processing,
     Other,
+}
+
+/// Computes overall playlist completion percent (`0.0..=99.5`) given 1-based item index `current`,
+/// `total` items, and `track_pct` (`0.0..=100.0`) of the active item.
+pub fn compute_playlist_percent(current: u32, total: u32, track_pct: f32) -> f32 {
+    if total == 0 {
+        return track_pct.clamp(0.0, 99.5);
+    }
+    let clamped_track = track_pct.clamp(0.0, 100.0);
+    let completed_before = current.saturating_sub(1) as f32;
+    (((completed_before + (clamped_track / 100.0)) / (total as f32)) * 100.0).clamp(0.0, 99.5)
+}
+
+/// Returns true if `stderr` indicates `yt-dlp --cookies-from-browser` failed to read or decrypt
+/// the browser cookie database (e.g. locked SQLite DB, missing profile, DPAPI/keyring error).
+pub fn is_cookie_db_error(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("could not find")
+        || lower.contains("cookie")
+        || lower.contains("dpapi")
+        || lower.contains("keyring")
+        || lower.contains("failed to decrypt")
+}
+
+fn is_finalized_destination_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed.starts_with("[ExtractAudio] Destination:")
+        || trimmed.starts_with("[Merger] Merging formats into")
+}
+
+fn stage_for_finalized_destination(line: &str) -> Option<&'static str> {
+    let trimmed = line.trim();
+    if trimmed.starts_with("[ExtractAudio]") {
+        Some("Convirtiendo audio...")
+    } else if trimmed.starts_with("[Merger]") {
+        Some("Uniendo pistas...")
+    } else {
+        None
+    }
 }
 
 /// Parses a single stdout line emitted by `yt-dlp --newline`.
 pub fn parse_ytdlp_line(line: &str) -> ParsedYtdlpLine {
     let trimmed = line.trim();
 
+    if let Some(rest) = trimmed
+        .strip_prefix("[download] Downloading item ")
+        .or_else(|| trimmed.strip_prefix("[download] Downloading video "))
+    {
+        let parts: Vec<&str> = rest.split_whitespace().collect();
+        if parts.len() >= 3 && parts[1] == "of" {
+            if let (Ok(current), Ok(total)) = (parts[0].parse::<u32>(), parts[2].parse::<u32>()) {
+                if total > 0 {
+                    return ParsedYtdlpLine::PlaylistItem { current, total };
+                }
+            }
+        }
+    }
+
     if let Some(rest) = trimmed.strip_prefix("[ExtractAudio] Destination:") {
         let dest = rest.trim().trim_matches('"').to_string();
         if !dest.is_empty() {
             return ParsedYtdlpLine::Destination(dest);
         }
-        return ParsedYtdlpLine::Processing;
+        return ParsedYtdlpLine::Stage("Convirtiendo audio...".to_string());
     }
 
     if let Some(rest) = trimmed.strip_prefix("[Merger] Merging formats into") {
@@ -56,7 +115,7 @@ pub fn parse_ytdlp_line(line: &str) -> ParsedYtdlpLine {
         if !dest.is_empty() {
             return ParsedYtdlpLine::Destination(dest);
         }
-        return ParsedYtdlpLine::Processing;
+        return ParsedYtdlpLine::Stage("Uniendo pistas...".to_string());
     }
 
     if trimmed.contains("has already been downloaded")
@@ -104,13 +163,27 @@ pub fn parse_ytdlp_line(line: &str) -> ParsedYtdlpLine {
         }
     }
 
-    if trimmed.starts_with("[ExtractAudio]")
-        || trimmed.starts_with("[Merger]")
-        || trimmed.starts_with("[EmbedThumbnail]")
-        || trimmed.starts_with("[Metadata]")
-        || trimmed.starts_with("[SponsorBlock]")
+    if trimmed.starts_with("[ExtractAudio]") {
+        return ParsedYtdlpLine::Stage("Convirtiendo audio...".to_string());
+    }
+    if trimmed.starts_with("[ThumbnailsConvertor]") || trimmed.starts_with("[EmbedThumbnail]") {
+        return ParsedYtdlpLine::Stage("Carátula 1:1...".to_string());
+    }
+    if trimmed.starts_with("[Metadata]") || trimmed.starts_with("[ModifyChapters]") {
+        return ParsedYtdlpLine::Stage("Metadatos...".to_string());
+    }
+    if trimmed.starts_with("[Merger]") {
+        return ParsedYtdlpLine::Stage("Uniendo pistas...".to_string());
+    }
+    if trimmed.starts_with("[SponsorBlock]") {
+        return ParsedYtdlpLine::Stage("SponsorBlock...".to_string());
+    }
+    if trimmed.starts_with("[youtube]")
+        || trimmed.starts_with("[youtube:tab]")
+        || trimmed.starts_with("[info]")
+        || trimmed.contains("Extracting URL")
     {
-        return ParsedYtdlpLine::Processing;
+        return ParsedYtdlpLine::Stage("Analizando pista...".to_string());
     }
 
     ParsedYtdlpLine::Other
@@ -294,21 +367,28 @@ fn parse_media_metadata_json(v: &serde_json::Value, fallback_url: &str) -> Media
     if is_playlist {
         if let Some(raw_entries) = v["entries"].as_array() {
             if thumbnail.is_none() {
-                if let Some(first) = raw_entries.first() {
-                    thumbnail = first["thumbnail"]
-                        .as_str()
-                        .map(ToString::to_string)
-                        .or_else(|| {
-                            first["thumbnails"].as_array().and_then(|thumbs| {
-                                thumbs
-                                    .last()
-                                    .and_then(|th| th["url"].as_str().map(ToString::to_string))
+                thumbnail = raw_entries
+                    .iter()
+                    .filter(|e| !e.is_null())
+                    .find_map(|first| {
+                        first["thumbnail"]
+                            .as_str()
+                            .map(ToString::to_string)
+                            .or_else(|| {
+                                first["thumbnails"].as_array().and_then(|thumbs| {
+                                    thumbs
+                                        .last()
+                                        .and_then(|th| th["url"].as_str().map(ToString::to_string))
+                                })
                             })
-                        });
-                }
+                    });
             }
 
-            for e in raw_entries.iter().take(MAX_PLAYLIST_ENTRIES) {
+            for e in raw_entries
+                .iter()
+                .filter(|e| !e.is_null())
+                .take(MAX_PLAYLIST_ENTRIES)
+            {
                 let entry_id = e["id"].as_str().map(ToString::to_string);
                 let direct_url = e["webpage_url"]
                     .as_str()
@@ -400,6 +480,7 @@ pub async fn get_media_info(state: &AppState, raw_url: &str) -> AppResult<MediaM
     let mut base_args = vec![
         "--dump-single-json".to_string(),
         "--flat-playlist".to_string(),
+        "--ignore-errors".to_string(),
         "--no-warnings".to_string(),
         "--playlist-end".to_string(),
         MAX_PLAYLIST_ENTRIES.to_string(),
@@ -412,10 +493,24 @@ pub async fn get_media_info(state: &AppState, raw_url: &str) -> AppResult<MediaM
 
     let is_yt = is_youtube_host(&clean_url);
     let is_private_playlist = is_private_youtube_playlist(&clean_url);
-    let browser_cookie = if is_yt {
-        get_browser_cookie_arg()
+    let configured_cookies = state.server_config().cookies_browser;
+    let cookies_disabled = configured_cookies
+        .as_deref()
+        .is_some_and(|b| b.trim().eq_ignore_ascii_case("none"));
+    let explicit_browser = if is_yt && !cookies_disabled {
+        configured_cookies
+            .as_deref()
+            .and_then(|b| validate_cookies_browser(b).ok().flatten())
+            .filter(|b| b != "none")
     } else {
         None
+    };
+    let browser_cookie = if !is_yt || cookies_disabled {
+        None
+    } else if explicit_browser.is_some() {
+        explicit_browser.clone()
+    } else {
+        get_browser_cookie_arg()
     };
 
     let build_args = |browser: Option<&str>| -> Vec<String> {
@@ -429,9 +524,16 @@ pub async fn get_media_info(state: &AppState, raw_url: &str) -> AppResult<MediaM
         args
     };
 
-    let mut result = None;
+    let has_valid_json = |stdout: &[u8]| -> bool {
+        let s = String::from_utf8_lossy(stdout);
+        let trimmed = s.trim();
+        !trimmed.is_empty() && serde_json::from_str::<serde_json::Value>(trimmed).is_ok()
+    };
 
-    if is_private_playlist {
+    let mut result = None;
+    let prefer_cookies_first = explicit_browser.is_some() || is_private_playlist;
+
+    if prefer_cookies_first {
         if let Some(ref browser) = browser_cookie {
             if let Ok(out) = run_ytdlp_capture(
                 &ytdlp_path,
@@ -440,7 +542,7 @@ pub async fn get_media_info(state: &AppState, raw_url: &str) -> AppResult<MediaM
             )
             .await
             {
-                if out.0 {
+                if out.0 || has_valid_json(&out.1) {
                     result = Some(out.1);
                 }
             }
@@ -451,13 +553,13 @@ pub async fn get_media_info(state: &AppState, raw_url: &str) -> AppResult<MediaM
         if let Ok(out) =
             run_ytdlp_capture(&ytdlp_path, &build_args(None), YTDLP_INFO_TIMEOUT_SECS).await
         {
-            if out.0 {
+            if out.0 || has_valid_json(&out.1) {
                 result = Some(out.1);
             }
         }
     }
 
-    if result.is_none() && !is_private_playlist {
+    if result.is_none() && !prefer_cookies_first {
         if let Some(ref browser) = browser_cookie {
             if let Ok(out) = run_ytdlp_capture(
                 &ytdlp_path,
@@ -466,7 +568,7 @@ pub async fn get_media_info(state: &AppState, raw_url: &str) -> AppResult<MediaM
             )
             .await
             {
-                if out.0 {
+                if out.0 || has_valid_json(&out.1) {
                     result = Some(out.1);
                 }
             }
@@ -576,23 +678,33 @@ pub async fn search_music(state: &AppState, raw_query: &str) -> AppResult<Vec<Se
 }
 
 pub fn diagnose_ytdlp_error(stderr: &str) -> String {
-    if stderr.contains("Video unavailable")
-        || stderr.contains("This video is not available")
-        || stderr.contains("This video has been removed")
+    if stderr.contains("Private video")
+        || stderr.contains("This playlist is private")
+        || stderr.contains("playlist type is unviewable")
+        || stderr.contains("Sign in if you've been granted access")
+        || stderr.contains("Sign in if you’ve been granted access")
     {
-        "Video eliminado o no disponible en YouTube".to_string()
+        "Video o playlist privada — cambiá la visibilidad a 'No listada'/Pública o elegí tu navegador en Servidor LAN → Cookies".to_string()
     } else if stderr.contains("Sign in to confirm your age")
-        || stderr.contains("Sign in to confirm you're not a bot")
-        || stderr.contains("Sign in to confirm you’re not a bot")
-        || stderr.contains("Private video")
+        || stderr.contains("inappropriate for some users")
     {
-        "Restricción de edad (+18), verificación anti-bot o video privado".to_string()
+        "Restricción de edad (+18) — elegí tu navegador con sesión iniciada en Servidor LAN → Cookies".to_string()
+    } else if stderr.contains("confirm you're not a bot")
+        || stderr.contains("confirm you’re not a bot")
+    {
+        "YouTube solicitó verificación anti-bot — reintentá en unos minutos o configurá cookies del navegador".to_string()
     } else if stderr.contains("not available in your country")
+        || stderr.contains("not made this video available in your country")
         || stderr.contains("blocked in your country")
     {
         "Bloqueo regional por derechos de autor".to_string()
     } else if stderr.contains("HTTP Error 429") || stderr.contains("Too Many Requests") {
         "Límite temporal de peticiones de YouTube (reintentar en breve)".to_string()
+    } else if stderr.contains("Video unavailable")
+        || stderr.contains("This video is not available")
+        || stderr.contains("This video has been removed")
+    {
+        "Video eliminado o no disponible en YouTube".to_string()
     } else {
         stderr
             .lines()
@@ -680,6 +792,7 @@ pub struct DownloadOptions {
     pub rate_limit: Option<String>,
     pub organize_by_artist_album: bool,
     pub custom_metadata: CustomDownloadMetadata,
+    pub cookies_browser: Option<String>,
 }
 
 fn escape_ytdlp_template_literal(s: &str) -> String {
@@ -809,8 +922,21 @@ pub fn build_download_args_with_options(
         args.push("node".to_string());
     }
 
-    if is_private_youtube_playlist(target_url) {
-        if let Some(browser) = get_browser_cookie_arg() {
+    if is_youtube_host(target_url) {
+        let effective_browser = match options.cookies_browser.as_deref().map(str::trim) {
+            Some(b) if b.eq_ignore_ascii_case("none") => None,
+            Some(b) if !b.is_empty() && !b.eq_ignore_ascii_case("auto") => {
+                validate_cookies_browser(b).ok().flatten()
+            }
+            _ => {
+                if is_private_youtube_playlist(target_url) {
+                    get_browser_cookie_arg()
+                } else {
+                    None
+                }
+            }
+        };
+        if let Some(browser) = effective_browser {
             args.push("--cookies-from-browser".to_string());
             args.push(browser);
         }
@@ -818,6 +944,7 @@ pub fn build_download_args_with_options(
 
     if is_explicit_playlist_url(target_url) {
         args.push("--yes-playlist".to_string());
+        args.push("--ignore-errors".to_string());
         args.push("--playlist-end".to_string());
         args.push(MAX_PLAYLIST_ENTRIES.to_string());
     } else {
@@ -976,157 +1103,338 @@ pub async fn run_ytdlp_download<F>(
         .unwrap_or(SystemTime::UNIX_EPOCH);
 
     let cfg = state.server_config();
-    let options = DownloadOptions {
+    let mut attempt_options = DownloadOptions {
         sponsorblock_enabled: cfg.sponsorblock_enabled,
         rate_limit: cfg.rate_limit,
         organize_by_artist_album: cfg.organize_by_artist_album,
         custom_metadata,
+        cookies_browser: cfg.cookies_browser,
     };
 
-    let args = build_download_args_with_options(
-        &clean_url,
-        &output_dir,
-        &mode,
-        &quality,
-        audio_format.as_deref(),
-        ffmpeg_path.as_deref(),
-        &options,
-    );
-
-    let mut cmd = Command::new(&ytdlp_path);
-    cmd.args(&args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    configure_tokio_command(&mut cmd);
-
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            emit(DownloadProgress::error(
-                download_id,
-                format!("Error iniciando yt-dlp: {e}"),
-            ));
-            return;
-        }
-    };
-
-    let pid = child.id();
-    handle.set_pid(pid);
-    let _job = pid.and_then(JobObjectGuard::assign_pid);
-
-    let stderr_task = child.stderr.take().map(|stderr| {
-        tokio::spawn(async move {
-            let mut reader = BufReader::new(stderr);
-            let mut buf = Vec::new();
-            let mut lines = Vec::new();
-            loop {
-                buf.clear();
-                match reader.read_until(b'\n', &mut buf).await {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {
-                        let line = decode_lossy_line(&buf);
-                        if lines.len() < 200 {
-                            lines.push(line);
-                        } else {
-                            lines.remove(0);
-                            lines.push(line);
-                        }
-                    }
-                }
-            }
-            lines.join("\n")
-        })
+    let is_playlist_url = is_explicit_playlist_url(&clean_url);
+    let inactivity_duration = Duration::from_secs(YTDLP_INACTIVITY_TIMEOUT_SECS);
+    let max_duration = Duration::from_secs(if is_playlist_url {
+        YTDLP_PLAYLIST_MAX_TIMEOUT_SECS
+    } else {
+        YTDLP_DOWNLOAD_TIMEOUT_SECS
     });
 
-    let mut final_file: Option<String> = None;
-    let mut already_downloaded = false;
-    let mut last_emit = Instant::now() - Duration::from_millis(PROGRESS_THROTTLE_MS);
-    let mut cancelled = false;
-    let mut timed_out = false;
-    let deadline = tokio::time::sleep(Duration::from_secs(YTDLP_DOWNLOAD_TIMEOUT_SECS));
-    tokio::pin!(deadline);
+    for attempt in 0..=1u8 {
+        if handle.token.is_cancelled() {
+            emit(DownloadProgress::cancelled(download_id));
+            return;
+        }
 
-    if let Some(stdout) = child.stdout.take() {
-        let mut reader = BufReader::new(stdout);
-        let mut buf = Vec::new();
+        let args = build_download_args_with_options(
+            &clean_url,
+            &output_dir,
+            &mode,
+            &quality,
+            audio_format.as_deref(),
+            ffmpeg_path.as_deref(),
+            &attempt_options,
+        );
+        let used_cookies = args.iter().any(|a| a == "--cookies-from-browser");
 
-        loop {
-            buf.clear();
-            tokio::select! {
-                _ = handle.token.cancelled() => {
-                    cancelled = true;
-                    break;
-                }
-                _ = &mut deadline => {
-                    timed_out = true;
-                    break;
-                }
-                read_res = reader.read_until(b'\n', &mut buf) => {
-                    match read_res {
+        let mut cmd = Command::new(&ytdlp_path);
+        cmd.args(&args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        configure_tokio_command(&mut cmd);
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                emit(DownloadProgress::error(
+                    download_id,
+                    format!("Error iniciando yt-dlp: {e}"),
+                ));
+                return;
+            }
+        };
+
+        let pid = child.id();
+        handle.set_pid(pid);
+        let _job = pid.and_then(JobObjectGuard::assign_pid);
+
+        let stderr_task = child.stderr.take().map(|stderr| {
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(stderr);
+                let mut buf = Vec::new();
+                let mut lines = Vec::new();
+                let mut error_lines: usize = 0;
+                loop {
+                    buf.clear();
+                    match reader.read_until(b'\n', &mut buf).await {
                         Ok(0) | Err(_) => break,
                         Ok(_) => {
                             let line = decode_lossy_line(&buf);
-                            match parse_ytdlp_line(&line) {
-                                ParsedYtdlpLine::Destination(dest) => {
-                                    final_file = Some(dest);
-                                }
-                                ParsedYtdlpLine::AlreadyDownloaded(file) => {
-                                    already_downloaded = true;
-                                    if file.is_some() {
-                                        final_file = file;
+                            if line.contains("ERROR:") {
+                                error_lines = error_lines.saturating_add(1);
+                            }
+                            if lines.len() < 200 {
+                                lines.push(line);
+                            } else {
+                                lines.remove(0);
+                                lines.push(line);
+                            }
+                        }
+                    }
+                }
+                (lines.join("\n"), error_lines)
+            })
+        });
+
+        let mut final_file: Option<String> = None;
+        let mut already_downloaded = false;
+        let mut playlist_current: u32 = 0;
+        let mut playlist_total: u32 = 0;
+        let mut completed_items: usize = 0;
+        let mut freshly_downloaded_items: usize = 0;
+        let mut current_item_counted = false;
+        let mut current_item_has_download_dest = false;
+        let mut current_item_reached_100 = false;
+        let mut current_track_pct: f32 = 0.0;
+        let mut last_emitted_stage: Option<(u32, String)> = None;
+        let mut last_emit = Instant::now() - Duration::from_millis(PROGRESS_THROTTLE_MS);
+        let mut cancelled = false;
+        let mut timed_out = false;
+        let inactivity_deadline = tokio::time::sleep(inactivity_duration);
+        let max_deadline = tokio::time::sleep(max_duration);
+        tokio::pin!(inactivity_deadline);
+        tokio::pin!(max_deadline);
+
+        if let Some(stdout) = child.stdout.take() {
+            let mut reader = BufReader::new(stdout);
+            let mut buf = Vec::new();
+
+            loop {
+                buf.clear();
+                tokio::select! {
+                    _ = handle.token.cancelled() => {
+                        cancelled = true;
+                        break;
+                    }
+                    _ = &mut inactivity_deadline => {
+                        timed_out = true;
+                        break;
+                    }
+                    _ = &mut max_deadline => {
+                        timed_out = true;
+                        break;
+                    }
+                    read_res = reader.read_until(b'\n', &mut buf) => {
+                        match read_res {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) => {
+                                inactivity_deadline
+                                    .as_mut()
+                                    .reset(tokio::time::Instant::now() + inactivity_duration);
+                                let line = decode_lossy_line(&buf);
+                                match parse_ytdlp_line(&line) {
+                                    ParsedYtdlpLine::PlaylistItem { current, total } => {
+                                        if !current_item_counted
+                                            && current_item_has_download_dest
+                                            && current_item_reached_100
+                                        {
+                                            completed_items = completed_items.saturating_add(1);
+                                            freshly_downloaded_items =
+                                                freshly_downloaded_items.saturating_add(1);
+                                        }
+                                        playlist_current = current;
+                                        playlist_total = total;
+                                        current_item_counted = false;
+                                        current_item_has_download_dest = false;
+                                        current_item_reached_100 = false;
+                                        current_track_pct = 0.0;
+                                        last_emitted_stage = None;
+
+                                        if playlist_total > 1 {
+                                            let stage = "Analizando pista...".to_string();
+                                            let overall_pct = compute_playlist_percent(
+                                                playlist_current,
+                                                playlist_total,
+                                                0.0,
+                                            );
+                                            last_emitted_stage =
+                                                Some((playlist_current, stage.clone()));
+                                            emit(DownloadProgress::processing_stage(
+                                                download_id.clone(),
+                                                overall_pct,
+                                                format!(
+                                                    "Pista {playlist_current}/{playlist_total} · {stage}"
+                                                ),
+                                            ));
+                                        }
                                     }
-                                }
-                                ParsedYtdlpLine::Progress { percent, speed, eta } => {
-                                    let now = Instant::now();
-                                    if percent >= 100.0
-                                        || now.duration_since(last_emit) >= Duration::from_millis(PROGRESS_THROTTLE_MS)
-                                    {
-                                        last_emit = now;
-                                        emit(DownloadProgress::downloading(
-                                            download_id.clone(),
-                                            percent,
-                                            speed,
-                                            eta,
-                                        ));
+                                    ParsedYtdlpLine::Destination(dest) => {
+                                        final_file = Some(dest);
+                                        if is_finalized_destination_line(&line) {
+                                            if !current_item_counted {
+                                                completed_items =
+                                                    completed_items.saturating_add(1);
+                                                freshly_downloaded_items =
+                                                    freshly_downloaded_items.saturating_add(1);
+                                                current_item_counted = true;
+                                            }
+                                            if let Some(stage_str) =
+                                                stage_for_finalized_destination(&line)
+                                            {
+                                                let stage = stage_str.to_string();
+                                                if last_emitted_stage.as_ref()
+                                                    != Some(&(playlist_current, stage.clone()))
+                                                {
+                                                    last_emitted_stage =
+                                                        Some((playlist_current, stage.clone()));
+                                                    if playlist_total > 1 {
+                                                        let cur = playlist_current.max(1);
+                                                        let overall_pct = compute_playlist_percent(
+                                                            cur,
+                                                            playlist_total,
+                                                            current_track_pct.max(96.0),
+                                                        );
+                                                        emit(DownloadProgress::processing_stage(
+                                                            download_id.clone(),
+                                                            overall_pct,
+                                                            format!(
+                                                                "Pista {cur}/{playlist_total} · {stage}"
+                                                            ),
+                                                        ));
+                                                    } else {
+                                                        emit(DownloadProgress::processing_stage(
+                                                            download_id.clone(),
+                                                            96.0,
+                                                            stage,
+                                                        ));
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            current_item_has_download_dest = true;
+                                        }
                                     }
+                                    ParsedYtdlpLine::AlreadyDownloaded(file) => {
+                                        already_downloaded = true;
+                                        if file.is_some() {
+                                            final_file = file;
+                                        }
+                                        if !current_item_counted {
+                                            completed_items = completed_items.saturating_add(1);
+                                            current_item_counted = true;
+                                        }
+                                    }
+                                    ParsedYtdlpLine::Progress { percent, speed, eta } => {
+                                        current_track_pct = percent;
+                                        if percent >= 100.0 {
+                                            current_item_reached_100 = true;
+                                        }
+                                        last_emitted_stage = None;
+                                        let now = Instant::now();
+                                        if percent >= 100.0
+                                            || now.duration_since(last_emit)
+                                                >= Duration::from_millis(PROGRESS_THROTTLE_MS)
+                                        {
+                                            last_emit = now;
+                                            if playlist_total > 1 {
+                                                let cur = playlist_current.max(1);
+                                                let overall_pct = compute_playlist_percent(
+                                                    cur,
+                                                    playlist_total,
+                                                    percent,
+                                                );
+                                                let speed_label = if speed.is_empty() {
+                                                    format!("Pista {cur}/{playlist_total}")
+                                                } else {
+                                                    format!(
+                                                        "Pista {cur}/{playlist_total} · {speed}"
+                                                    )
+                                                };
+                                                emit(DownloadProgress::downloading(
+                                                    download_id.clone(),
+                                                    overall_pct,
+                                                    speed_label,
+                                                    eta,
+                                                ));
+                                            } else {
+                                                emit(DownloadProgress::downloading(
+                                                    download_id.clone(),
+                                                    percent,
+                                                    speed,
+                                                    eta,
+                                                ));
+                                            }
+                                        }
+                                    }
+                                    ParsedYtdlpLine::Stage(stage) => {
+                                        if last_emitted_stage.as_ref()
+                                            != Some(&(playlist_current, stage.clone()))
+                                        {
+                                            last_emitted_stage =
+                                                Some((playlist_current, stage.clone()));
+                                            if playlist_total > 1 {
+                                                let cur = playlist_current.max(1);
+                                                let overall_pct = compute_playlist_percent(
+                                                    cur,
+                                                    playlist_total,
+                                                    current_track_pct,
+                                                );
+                                                emit(DownloadProgress::processing_stage(
+                                                    download_id.clone(),
+                                                    overall_pct,
+                                                    format!(
+                                                        "Pista {cur}/{playlist_total} · {stage}"
+                                                    ),
+                                                ));
+                                            } else {
+                                                let pct = if stage == "Analizando pista..."
+                                                    && current_track_pct <= 0.0
+                                                {
+                                                    0.0
+                                                } else {
+                                                    96.0
+                                                };
+                                                emit(DownloadProgress::processing_stage(
+                                                    download_id.clone(),
+                                                    pct,
+                                                    stage,
+                                                ));
+                                            }
+                                        }
+                                    }
+                                    ParsedYtdlpLine::Processing => {
+                                        if playlist_total > 1 {
+                                            let cur = playlist_current.max(1);
+                                            let overall_pct = compute_playlist_percent(
+                                                cur,
+                                                playlist_total,
+                                                current_track_pct,
+                                            );
+                                            emit(DownloadProgress::processing_stage(
+                                                download_id.clone(),
+                                                overall_pct,
+                                                format!(
+                                                    "Pista {cur}/{playlist_total} · Procesando..."
+                                                ),
+                                            ));
+                                        } else {
+                                            emit(DownloadProgress::processing_stage(
+                                                download_id.clone(),
+                                                96.0,
+                                                "Procesando...".to_string(),
+                                            ));
+                                        }
+                                    }
+                                    ParsedYtdlpLine::Other => {}
                                 }
-                                ParsedYtdlpLine::Processing => {
-                                    emit(DownloadProgress::processing(download_id.clone()));
-                                }
-                                ParsedYtdlpLine::Other => {}
                             }
                         }
                     }
                 }
             }
         }
-    }
 
-    if cancelled || timed_out {
-        if let Some(p) = pid {
-            kill_process_tree(p);
-        }
-        let _ = child.kill().await;
-        let _ = child.wait().await;
-        handle.set_pid(None);
-        if let Some(t) = stderr_task {
-            t.abort();
-        }
-        cleanup_job_artifacts(&output_dir, job_started_at);
-        if cancelled {
-            emit(DownloadProgress::cancelled(download_id));
-        } else {
-            emit(DownloadProgress::error(
-                download_id,
-                "Tiempo de espera agotado durante la descarga".to_string(),
-            ));
-        }
-        return;
-    }
-
-    let exit_status = tokio::select! {
-        _ = handle.token.cancelled() => {
+        if cancelled || timed_out {
             if let Some(p) = pid {
                 kill_process_tree(p);
             }
@@ -1137,38 +1445,132 @@ pub async fn run_ytdlp_download<F>(
                 t.abort();
             }
             cleanup_job_artifacts(&output_dir, job_started_at);
-            emit(DownloadProgress::cancelled(download_id));
+            if cancelled {
+                emit(DownloadProgress::cancelled(download_id));
+            } else {
+                emit(DownloadProgress::error(
+                    download_id,
+                    "Tiempo de espera agotado durante la descarga".to_string(),
+                ));
+            }
             return;
         }
-        st = child.wait() => st,
-    };
 
-    handle.set_pid(None);
-
-    let last_stderr = match stderr_task {
-        Some(task) => task.await.unwrap_or_default(),
-        None => String::new(),
-    };
-
-    if exit_status.is_ok_and(|s| s.success()) {
-        if already_downloaded {
-            emit(DownloadProgress::skipped(
-                download_id,
-                final_file.or_else(|| Some(output_dir.to_string_lossy().to_string())),
-                "El archivo ya existe en la carpeta de destino".to_string(),
-            ));
-        } else {
-            let out_path = final_file.unwrap_or_else(|| output_dir.to_string_lossy().to_string());
-            let filename = Path::new(&out_path)
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string());
-            emit(DownloadProgress::finished(download_id, out_path, filename));
+        if !current_item_counted && current_item_has_download_dest && current_item_reached_100 {
+            completed_items = completed_items.saturating_add(1);
+            freshly_downloaded_items = freshly_downloaded_items.saturating_add(1);
         }
-    } else {
+        if playlist_total > 0 {
+            completed_items = completed_items.min(playlist_total as usize);
+        }
+
+        let exit_status = tokio::select! {
+            _ = handle.token.cancelled() => {
+                if let Some(p) = pid {
+                    kill_process_tree(p);
+                }
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                handle.set_pid(None);
+                if let Some(t) = stderr_task {
+                    t.abort();
+                }
+                cleanup_job_artifacts(&output_dir, job_started_at);
+                emit(DownloadProgress::cancelled(download_id));
+                return;
+            }
+            st = child.wait() => st,
+        };
+
+        handle.set_pid(None);
+
+        let (last_stderr, stderr_error_lines) = match stderr_task {
+            Some(task) => task.await.unwrap_or_default(),
+            None => (String::new(), 0),
+        };
+
+        if exit_status.is_ok_and(|s| s.success()) {
+            if playlist_total > 1 {
+                if already_downloaded && freshly_downloaded_items == 0 {
+                    emit(DownloadProgress::skipped(
+                        download_id,
+                        Some(output_dir.to_string_lossy().to_string()),
+                        "Las pistas de la playlist ya existen en la carpeta de destino".to_string(),
+                    ));
+                } else if stderr_error_lines > 0
+                    && completed_items > 0
+                    && completed_items < playlist_total as usize
+                {
+                    let failed = (playlist_total as usize).saturating_sub(completed_items);
+                    emit(DownloadProgress::finished(
+                        download_id,
+                        output_dir.to_string_lossy().to_string(),
+                        Some(format!(
+                            "{completed_items}/{playlist_total} pistas descargadas ({failed} omitidas)"
+                        )),
+                    ));
+                } else {
+                    let summary = if completed_items > 0 {
+                        Some(format!(
+                            "{completed_items}/{playlist_total} pistas descargadas"
+                        ))
+                    } else {
+                        final_file
+                            .as_deref()
+                            .and_then(|p| Path::new(p).file_name())
+                            .map(|n| n.to_string_lossy().to_string())
+                    };
+                    emit(DownloadProgress::finished(
+                        download_id,
+                        output_dir.to_string_lossy().to_string(),
+                        summary,
+                    ));
+                }
+            } else if already_downloaded {
+                emit(DownloadProgress::skipped(
+                    download_id,
+                    final_file.or_else(|| Some(output_dir.to_string_lossy().to_string())),
+                    "El archivo ya existe en la carpeta de destino".to_string(),
+                ));
+            } else {
+                let out_path =
+                    final_file.unwrap_or_else(|| output_dir.to_string_lossy().to_string());
+                let filename = Path::new(&out_path)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string());
+                emit(DownloadProgress::finished(download_id, out_path, filename));
+            }
+            return;
+        }
+
+        if attempt == 0 && used_cookies && completed_items == 0 && is_cookie_db_error(&last_stderr)
+        {
+            attempt_options.cookies_browser = Some("none".to_string());
+            continue;
+        }
+
+        if playlist_total > 1 && completed_items > 0 {
+            let missing = (playlist_total as usize).saturating_sub(completed_items);
+            let failed = if missing > 0 {
+                missing
+            } else {
+                stderr_error_lines.max(1)
+            };
+            emit(DownloadProgress::finished(
+                download_id,
+                output_dir.to_string_lossy().to_string(),
+                Some(format!(
+                    "{completed_items}/{playlist_total} pistas descargadas ({failed} omitidas)"
+                )),
+            ));
+            return;
+        }
+
         emit(DownloadProgress::error(
             download_id,
             diagnose_ytdlp_error(&last_stderr),
         ));
+        return;
     }
 }
 
@@ -1209,7 +1611,243 @@ mod tests {
 
         assert_eq!(
             parse_ytdlp_line("[ExtractAudio] Extracting audio"),
-            ParsedYtdlpLine::Processing
+            ParsedYtdlpLine::Stage("Convirtiendo audio...".to_string())
+        );
+    }
+
+    #[test]
+    fn parses_playlist_items_and_postprocessing_stages() {
+        assert_eq!(
+            parse_ytdlp_line("[download] Downloading item 1 of 82"),
+            ParsedYtdlpLine::PlaylistItem {
+                current: 1,
+                total: 82,
+            }
+        );
+        assert_eq!(
+            parse_ytdlp_line("[download] Downloading video 14 of 50"),
+            ParsedYtdlpLine::PlaylistItem {
+                current: 14,
+                total: 50,
+            }
+        );
+        assert_eq!(
+            parse_ytdlp_line("[youtube] Extracting URL: https://www.youtube.com/watch?v=abc"),
+            ParsedYtdlpLine::Stage("Analizando pista...".to_string())
+        );
+        assert_eq!(
+            parse_ytdlp_line("[info] abc: Downloading 1 format(s): 251"),
+            ParsedYtdlpLine::Stage("Analizando pista...".to_string())
+        );
+        assert_eq!(
+            parse_ytdlp_line("[generic] Extracting URL: https://example.com/v"),
+            ParsedYtdlpLine::Stage("Analizando pista...".to_string())
+        );
+        assert_eq!(
+            parse_ytdlp_line("[ExtractAudio] Converting audio"),
+            ParsedYtdlpLine::Stage("Convirtiendo audio...".to_string())
+        );
+        assert_eq!(
+            parse_ytdlp_line("[ThumbnailsConvertor] Converting thumbnail \"a.webp\" to png"),
+            ParsedYtdlpLine::Stage("Carátula 1:1...".to_string())
+        );
+        assert_eq!(
+            parse_ytdlp_line("[EmbedThumbnail] mutagen: Adding thumbnail to \"a.opus\""),
+            ParsedYtdlpLine::Stage("Carátula 1:1...".to_string())
+        );
+        assert_eq!(
+            parse_ytdlp_line("[Metadata] Adding metadata to \"a.opus\""),
+            ParsedYtdlpLine::Stage("Metadatos...".to_string())
+        );
+        assert_eq!(
+            parse_ytdlp_line("[ModifyChapters] Removing chapters"),
+            ParsedYtdlpLine::Stage("Metadatos...".to_string())
+        );
+        assert_eq!(
+            parse_ytdlp_line("[Merger] Merging formats"),
+            ParsedYtdlpLine::Stage("Uniendo pistas...".to_string())
+        );
+        assert_eq!(
+            parse_ytdlp_line("[SponsorBlock] Fetching SponsorBlock segments"),
+            ParsedYtdlpLine::Stage("SponsorBlock...".to_string())
+        );
+    }
+
+    #[test]
+    fn computes_overall_playlist_percent_accurately() {
+        assert!((compute_playlist_percent(1, 82, 0.0) - 0.0).abs() < 0.01);
+        assert!((compute_playlist_percent(1, 82, 50.0) - (0.5 / 82.0 * 100.0)).abs() < 0.01);
+        assert!((compute_playlist_percent(41, 82, 100.0) - 50.0).abs() < 0.01);
+        assert!((compute_playlist_percent(82, 82, 100.0) - 99.5).abs() < 0.01);
+        assert!((compute_playlist_percent(2, 4, 50.0) - 37.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn diagnoses_private_age_bot_unavailable_geo_and_429_separately() {
+        let priv_msg = diagnose_ytdlp_error("ERROR: [youtube] abc: Private video. Sign in if you've been granted access to this video");
+        assert!(priv_msg.contains("Video o playlist privada"));
+        assert!(!priv_msg.contains("+18"));
+        assert!(!priv_msg.contains("anti-bot"));
+
+        let priv_pl = diagnose_ytdlp_error("ERROR: [youtube:tab] PL123: This playlist is private.");
+        assert!(priv_pl.contains("Video o playlist privada"));
+
+        let unviewable_pl =
+            diagnose_ytdlp_error("ERROR: [youtube:tab] PL123: The playlist type is unviewable.");
+        assert!(unviewable_pl.contains("Video o playlist privada"));
+
+        let age_msg = diagnose_ytdlp_error(
+            "ERROR: [youtube] xyz: Sign in to confirm your age. This video may be inappropriate for some users.",
+        );
+        assert!(age_msg.contains("Restricción de edad (+18)"));
+        assert!(!age_msg.contains("privada"));
+        assert!(!age_msg.contains("anti-bot"));
+
+        let bot_msg = diagnose_ytdlp_error(
+            "ERROR: [youtube] xyz: Sign in to confirm you're not a bot. Use --cookies-from-browser",
+        );
+        assert!(bot_msg.contains("verificación anti-bot"));
+        assert!(!bot_msg.contains("+18"));
+        assert!(!bot_msg.contains("privada"));
+
+        let bot_curly = diagnose_ytdlp_error("ERROR: Sign in to confirm you’re not a bot");
+        assert!(bot_curly.contains("verificación anti-bot"));
+
+        let unavail = diagnose_ytdlp_error("ERROR: [youtube] xyz: Video unavailable");
+        assert_eq!(unavail, "Video eliminado o no disponible en YouTube");
+
+        let geo = diagnose_ytdlp_error(
+            "ERROR: [youtube] xyz: Video unavailable. The uploader has not made this video available in your country",
+        );
+        assert_eq!(geo, "Bloqueo regional por derechos de autor");
+
+        let rate = diagnose_ytdlp_error(
+            "ERROR: unable to download video data: HTTP Error 429: Too Many Requests",
+        );
+        assert!(rate.contains("Límite temporal"));
+    }
+
+    #[test]
+    fn detects_cookie_db_errors_for_fallback_retry() {
+        assert!(is_cookie_db_error(
+            "ERROR: could not find firefox cookies database"
+        ));
+        assert!(is_cookie_db_error("ERROR: Failed to decrypt with DPAPI"));
+        assert!(is_cookie_db_error("ERROR: SecretStorage keyring locked"));
+        assert!(is_cookie_db_error(
+            "ERROR: Could not copy Chrome cookie database"
+        ));
+        assert!(!is_cookie_db_error(
+            "ERROR: [youtube] abc: Video unavailable"
+        ));
+    }
+
+    #[test]
+    fn build_args_adds_ignore_errors_for_playlists_and_respects_cookies_browser() {
+        let pl_args = build_download_args(
+            "https://www.youtube.com/playlist?list=PL1234567890",
+            Path::new("/tmp/music"),
+            "audio",
+            "opus",
+            Some("opus"),
+            None,
+            false,
+        );
+        assert!(pl_args.contains(&"--yes-playlist".to_string()));
+        assert!(pl_args.contains(&"--ignore-errors".to_string()));
+
+        let single_args = build_download_args(
+            "https://www.youtube.com/watch?v=abc123",
+            Path::new("/tmp/music"),
+            "audio",
+            "opus",
+            Some("opus"),
+            None,
+            false,
+        );
+        assert!(single_args.contains(&"--no-playlist".to_string()));
+        assert!(!single_args.contains(&"--ignore-errors".to_string()));
+
+        // Explicit browser adds --cookies-from-browser for YouTube URLs
+        let with_firefox = build_download_args_with_options(
+            "https://www.youtube.com/watch?v=abc123",
+            Path::new("/tmp/music"),
+            "audio",
+            "opus",
+            Some("opus"),
+            None,
+            &DownloadOptions {
+                cookies_browser: Some("firefox".to_string()),
+                ..Default::default()
+            },
+        );
+        let cb_idx = with_firefox
+            .iter()
+            .position(|a| a == "--cookies-from-browser")
+            .unwrap();
+        assert_eq!(with_firefox[cb_idx + 1], "firefox");
+
+        // Explicit "none" disables cookies even on private playlists
+        let disabled_wl = build_download_args_with_options(
+            "https://www.youtube.com/playlist?list=WL",
+            Path::new("/tmp/music"),
+            "audio",
+            "opus",
+            Some("opus"),
+            None,
+            &DownloadOptions {
+                cookies_browser: Some("none".to_string()),
+                ..Default::default()
+            },
+        );
+        assert!(!disabled_wl.contains(&"--cookies-from-browser".to_string()));
+
+        // Non-YouTube URLs do not receive --cookies-from-browser
+        let non_yt = build_download_args_with_options(
+            "https://vimeo.com/123456",
+            Path::new("/tmp/videos"),
+            "video",
+            "1080p",
+            None,
+            None,
+            &DownloadOptions {
+                cookies_browser: Some("firefox".to_string()),
+                ..Default::default()
+            },
+        );
+        assert!(!non_yt.contains(&"--cookies-from-browser".to_string()));
+    }
+
+    #[test]
+    fn parse_media_metadata_skips_null_entries_from_ignore_errors() {
+        let payload = serde_json::json!({
+            "_type": "playlist",
+            "title": "Mi Playlist 82",
+            "entries": [
+                null,
+                {
+                    "id": "abc123",
+                    "title": "Track 1",
+                    "uploader": "Artist",
+                    "duration": 185.0,
+                    "thumbnail": "https://i.ytimg.com/vi/abc123/hqdefault.jpg"
+                },
+                null,
+                {
+                    "id": "def456",
+                    "title": "Track 2"
+                }
+            ]
+        });
+        let meta =
+            parse_media_metadata_json(&payload, "https://www.youtube.com/playlist?list=PL12345");
+        assert!(meta.is_playlist);
+        assert_eq!(meta.entries.len(), 2);
+        assert_eq!(meta.entries[0].title, "Track 1");
+        assert_eq!(meta.entries[1].title, "Track 2");
+        assert_eq!(
+            meta.thumbnail.as_deref(),
+            Some("https://i.ytimg.com/vi/abc123/hqdefault.jpg")
         );
     }
 
@@ -1390,6 +2028,7 @@ mod tests {
                 title: Some("Part 1: 100% Live\r\0".to_string()),
                 album: Some("Bocanada".to_string()),
             },
+            cookies_browser: None,
         };
         let args = build_download_args_with_options(
             "https://www.youtube.com/watch?v=abc123",

@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { Loader2, Monitor, Search, Share2, Sparkles } from "lucide-svelte";
+  import { ListMusic, Loader2, Monitor, Search, Share2, Sparkles } from "lucide-svelte";
   import { media } from "$lib/state/media.svelte";
   import { settings } from "$lib/state/settings.svelte";
   import type { AndroidSharePayload } from "$lib/types";
   import { deriveSharedTitle } from "$lib/utils/androidBridge";
+  import { isExplicitPlaylistUrl } from "$lib/utils/format";
   import Modal from "../ui/Modal.svelte";
 
   interface Props {
@@ -27,6 +28,7 @@
   });
 
   let displayTitle = $derived(share ? deriveSharedTitle(share) : "");
+  let isPlaylistUrl = $derived(share ? isExplicitPlaylistUrl(share.url) : false);
 
   async function handleSendToPc() {
     if (!share || isSending) return;
@@ -75,6 +77,17 @@
         </p>
       </div>
 
+      <!-- Playlist recommendation tip -->
+      {#if isPlaylistUrl}
+        <div class="flex items-start gap-2.5 rounded-xl border border-indigo-400/25 bg-indigo-500/10 px-3 py-2.5 text-[11px] leading-relaxed text-indigo-100/90">
+          <ListMusic class="w-4 h-4 shrink-0 text-indigo-300 mt-0.5" />
+          <p class="m-0">
+            <strong class="font-semibold text-white">Playlist detectada:</strong>
+            te recomendamos usar <strong class="font-semibold text-indigo-200">Inspeccionar en SnapStream</strong> para elegir pistas y descargarlas en paralelo más rápido (también puedes enviarla directa con 1 toque).
+          </p>
+        </div>
+      {/if}
+
       <!-- Primary 1-tap & Secondary actions -->
       <div class="space-y-2">
         <button
@@ -96,7 +109,11 @@
           type="button"
           onclick={handleInspect}
           disabled={isSending}
-          class="flex w-full items-center justify-center gap-2 rounded-xl border border-white/12 bg-white/6 hover:bg-white/12 px-4 py-2.5 text-xs font-medium text-[#f4f4f5] transition-colors cursor-pointer disabled:opacity-50"
+          class={`flex w-full items-center justify-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-medium text-[#f4f4f5] transition-colors cursor-pointer disabled:opacity-50 ${
+            isPlaylistUrl
+              ? "border-indigo-400/40 bg-indigo-500/18 hover:bg-indigo-500/28 text-indigo-100"
+              : "border-white/12 bg-white/6 hover:bg-white/12"
+          }`}
         >
           <Search class="w-3.5 h-3.5 text-indigo-300" />
           <span>Inspeccionar en SnapStream</span>

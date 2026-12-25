@@ -4,6 +4,7 @@
   import {
     Bell,
     Check,
+    Cookie,
     Copy,
     Disc3,
     Eye,
@@ -58,11 +59,26 @@
   let draftRateLimit = $state("");
   let draftOrganizeByArtistAlbum = $state(false);
   let draftApplyReplaygain = $state(false);
+  let draftCookiesBrowser = $state("auto");
   let showCleanerModal = $state(false);
   let showNavPassword = $state(false);
   let seededForOpen = false;
 
   const RATE_LIMIT_RE = /^[0-9]{1,5}[KMGkmg]?$/;
+  const COOKIES_BROWSER_OPTIONS = [
+    { value: "auto", label: "Automático (solo playlists privadas)" },
+    { value: "none", label: "Desactivado" },
+    { value: "brave", label: "Brave" },
+    { value: "chrome", label: "Google Chrome" },
+    { value: "firefox", label: "Firefox" },
+    { value: "chromium", label: "Chromium" },
+    { value: "edge", label: "Microsoft Edge" },
+    { value: "vivaldi", label: "Vivaldi" },
+    { value: "opera", label: "Opera" }
+  ] as const;
+  const ALLOWED_COOKIES_BROWSERS: ReadonlySet<string> = new Set(
+    COOKIES_BROWSER_OPTIONS.map((opt) => opt.value)
+  );
 
   function syncDraftFromConfig() {
     const cfg = settings.serverConfig;
@@ -79,6 +95,11 @@
     draftRateLimit = cfg?.rate_limit ?? "";
     draftOrganizeByArtistAlbum = Boolean(cfg?.organize_by_artist_album);
     draftApplyReplaygain = Boolean(cfg?.apply_replaygain);
+    const rawCookiesBrowser = (cfg?.cookies_browser ?? "").trim().toLowerCase();
+    draftCookiesBrowser =
+      rawCookiesBrowser && ALLOWED_COOKIES_BROWSERS.has(rawCookiesBrowser)
+        ? rawCookiesBrowser
+        : "auto";
   }
 
   $effect(() => {
@@ -172,7 +193,8 @@
       maxConcurrentDownloads: Math.min(5, Math.max(1, Math.round(draftMaxConcurrent))),
       rateLimit: trimmedRateLimit,
       organizeByArtistAlbum: draftOrganizeByArtistAlbum,
-      applyReplaygain: draftApplyReplaygain
+      applyReplaygain: draftApplyReplaygain,
+      cookiesBrowser: draftCookiesBrowser
     });
     if (ok) {
       syncDraftFromConfig();
@@ -770,6 +792,31 @@
                   placeholder="Ej. 5M, 500K (vacío = sin límite)"
                   class="w-full rounded-lg border border-white/10 bg-[#090b11] px-3 py-1.5 font-tech text-xs text-[#f4f4f5] placeholder-[#94a3b8] focus:border-indigo-400/70 focus:outline-none"
                 />
+              </div>
+            </div>
+
+            <!-- Browser Cookies Selector -->
+            <div class="space-y-1.5 rounded-lg border border-white/8 bg-[#090b11] px-3 py-2.5">
+              <label
+                for="server-cookies-browser"
+                class="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#e4e4e7]"
+              >
+                <Cookie class="w-3.5 h-3.5 text-indigo-300" />
+                <span>Cookies del navegador (playlists privadas / +18)</span>
+              </label>
+              <select
+                id="server-cookies-browser"
+                bind:value={draftCookiesBrowser}
+                class="w-full rounded-lg border border-white/10 bg-[#11141e] px-3 py-1.5 text-xs text-[#f4f4f5] focus:border-indigo-400/70 focus:outline-none cursor-pointer"
+              >
+                {#each COOKIES_BROWSER_OPTIONS as opt (opt.value)}
+                  <option value={opt.value} class="bg-[#11141e] text-[#f4f4f5]">
+                    {opt.label}
+                  </option>
+                {/each}
+              </select>
+              <div class="text-[10px] text-[#94a3b8]">
+                Usa la sesión de tu navegador para acceder a playlists privadas, videos +18 o evitar bloqueos anti-bot.
               </div>
             </div>
 

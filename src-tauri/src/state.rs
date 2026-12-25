@@ -124,6 +124,12 @@ impl AppState {
         {
             server_config.discover_country = "ar".to_string();
         }
+        if let Some(ref browser) = server_config.cookies_browser.clone() {
+            server_config.cookies_browser =
+                crate::services::security::validate_cookies_browser(browser)
+                    .ok()
+                    .flatten();
+        }
         normalize_dismissed_ids(&mut server_config.dismissed_discover_ids);
         let initial_permits = usize::from(server_config.max_concurrent_downloads);
 
@@ -427,6 +433,7 @@ impl AppState {
             rate_limit: cfg.rate_limit,
             organize_by_artist_album: cfg.organize_by_artist_album,
             apply_replaygain: cfg.apply_replaygain,
+            cookies_browser: cfg.cookies_browser,
         }
     }
 
@@ -542,6 +549,11 @@ impl AppState {
 
         if let Some(replaygain) = patch.apply_replaygain {
             next.apply_replaygain = replaygain;
+        }
+
+        if let Some(raw_browser) = patch.cookies_browser {
+            next.cookies_browser =
+                crate::services::security::validate_cookies_browser(&raw_browser)?;
         }
 
         if let Some(dir) = self.app_data_dir.as_deref() {
@@ -1091,6 +1103,7 @@ mod tests {
         assert_eq!(cfg.rate_limit, None);
         assert!(!cfg.organize_by_artist_album);
         assert!(!cfg.apply_replaygain);
+        assert_eq!(cfg.cookies_browser, None);
         assert!(cfg.sponsorblock_enabled);
         assert!(!cfg.desktop_notifications);
     }
@@ -1121,6 +1134,35 @@ mod tests {
         assert!(state
             .update_server_config(ServerConfigPatch {
                 rate_limit: Some("bad_rate".to_string()),
+                ..Default::default()
+            })
+            .is_err());
+
+        // Cookies browser config updates, resets, and rejects unknown values
+        let view_cookies = state
+            .update_server_config(ServerConfigPatch {
+                cookies_browser: Some("Firefox".to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(view_cookies.cookies_browser.as_deref(), Some("firefox"));
+        let view_disabled = state
+            .update_server_config(ServerConfigPatch {
+                cookies_browser: Some("none".to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(view_disabled.cookies_browser.as_deref(), Some("none"));
+        let view_auto = state
+            .update_server_config(ServerConfigPatch {
+                cookies_browser: Some("auto".to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(view_auto.cookies_browser, None);
+        assert!(state
+            .update_server_config(ServerConfigPatch {
+                cookies_browser: Some("chrome;id".to_string()),
                 ..Default::default()
             })
             .is_err());

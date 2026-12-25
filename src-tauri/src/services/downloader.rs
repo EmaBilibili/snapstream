@@ -87,12 +87,13 @@ pub fn spawn_download_task(
     tokio::spawn(async move {
         let finished_flag = Arc::new(AtomicBool::new(false));
         let finished_audio = Arc::new(AtomicBool::new(false));
-        let finished_audio_path: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let deferred_audio_finished: Arc<Mutex<Option<DownloadProgress>>> =
+            Arc::new(Mutex::new(None));
         let final_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
 
         let finished_flag_cb = finished_flag.clone();
         let finished_audio_cb = finished_audio.clone();
-        let finished_audio_path_cb = finished_audio_path.clone();
+        let deferred_audio_finished_cb = deferred_audio_finished.clone();
         let final_error_cb = final_error.clone();
         let emit_mode = normalized_mode.clone();
         let emit_sink = sink.clone();
@@ -103,11 +104,10 @@ pub fn spawn_download_task(
                 finished_flag_cb.store(true, Ordering::SeqCst);
                 if emit_mode == "audio" {
                     finished_audio_cb.store(true, Ordering::SeqCst);
-                    if let Some(ref p) = progress.output_path {
-                        if let Ok(mut guard) = finished_audio_path_cb.lock() {
-                            *guard = Some(p.clone());
-                        }
+                    if let Ok(mut guard) = deferred_audio_finished_cb.lock() {
+                        *guard = Some(progress);
                     }
+                    return;
                 }
             } else if progress.status == "error" {
                 if let Ok(mut guard) = final_error_cb.lock() {
@@ -257,19 +257,33 @@ pub fn spawn_download_task(
         }
 
         drop(permit);
-        state.unregister_download(&task_id);
-        sink.refresh_tray(&state);
 
         if finished_audio.load(Ordering::SeqCst) {
+            let final_audio_progress = deferred_audio_finished
+                .lock()
+                .ok()
+                .and_then(|mut g| g.take());
             let cfg = state.server_config();
-            let audio_path = finished_audio_path.lock().ok().and_then(|g| g.clone());
-            if let Some(path_str) = audio_path {
-                let path = Path::new(&path_str);
+            if let Some(path_str) = final_audio_progress
+                .as_ref()
+                .and_then(|p| p.output_path.as_deref())
+            {
+                let path = Path::new(path_str);
                 if path.is_file() {
                     if cfg.apply_replaygain {
+                        emit_progress(DownloadProgress::processing_stage(
+                            task_id.clone(),
+                            98.0,
+                            "Aplicando ReplayGain...".to_string(),
+                        ));
                         apply_replaygain_if_available(path).await;
                     }
                     if cfg.fetch_lyrics {
+                        emit_progress(DownloadProgress::processing_stage(
+                            task_id.clone(),
+                            98.0,
+                            "Buscando letra .lrc...".to_string(),
+                        ));
                         let _ = lyrics::fetch_and_save_lrc(
                             &state.http_client,
                             path,
@@ -281,8 +295,15 @@ pub fn spawn_download_task(
                     }
                 }
             }
+            if let Some(final_progress) = final_audio_progress {
+                state.update_download_status(&final_progress);
+                sink.emit_progress(&final_progress);
+            }
             crate::services::navidrome::schedule_debounced_scan(state.clone());
         }
+
+        state.unregister_download(&task_id);
+        sink.refresh_tray(&state);
 
         if finished_flag.load(Ordering::SeqCst) {
             sink.notify_download_finished(&state, &display_title, true, None);

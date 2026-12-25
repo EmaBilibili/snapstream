@@ -94,6 +94,8 @@ pub struct ServerConfig {
     pub organize_by_artist_album: bool,
     #[serde(default)]
     pub apply_replaygain: bool,
+    #[serde(default)]
+    pub cookies_browser: Option<String>,
 }
 
 impl Default for ServerConfig {
@@ -116,6 +118,7 @@ impl Default for ServerConfig {
             rate_limit: None,
             organize_by_artist_album: false,
             apply_replaygain: false,
+            cookies_browser: None,
         }
     }
 }
@@ -142,6 +145,8 @@ pub struct ServerConfigView {
     pub rate_limit: Option<String>,
     pub organize_by_artist_album: bool,
     pub apply_replaygain: bool,
+    #[serde(default)]
+    pub cookies_browser: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -174,6 +179,8 @@ pub struct ServerConfigPatch {
     pub organize_by_artist_album: Option<bool>,
     #[serde(default)]
     pub apply_replaygain: Option<bool>,
+    #[serde(default)]
+    pub cookies_browser: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

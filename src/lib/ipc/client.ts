@@ -249,6 +249,7 @@ export function saveServerConfig(args: SaveServerConfigArgs): Promise<ServerConf
     payload.organizeByArtistAlbum = args.organizeByArtistAlbum;
   }
   if (args.applyReplaygain !== undefined) payload.applyReplaygain = args.applyReplaygain;
+  if (args.cookiesBrowser !== undefined) payload.cookiesBrowser = args.cookiesBrowser;
   return call<ServerConfigView>("save_server_config", payload);
 }
 
@@ -456,7 +457,7 @@ export async function getAppVersion(): Promise<string> {
   try {
     return await getVersion();
   } catch {
-    return "0.6.2";
+    return "0.6.3";
   }
 }
 

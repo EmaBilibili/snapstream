@@ -9,6 +9,7 @@
     Image as ImageIcon,
     Layers,
     Link2,
+    ListMusic,
     Loader2,
     Monitor,
     Music,
@@ -25,7 +26,7 @@
   import type { DownloadMode } from "$lib/types";
   import { extractHttpUrls } from "$lib/utils/androidBridge";
   import { readFromClipboard } from "$lib/utils/clipboard";
-  import { extractErrorMessage, isHttpUrl } from "$lib/utils/format";
+  import { extractErrorMessage, isExplicitPlaylistUrl, isHttpUrl } from "$lib/utils/format";
   import MediaPreviewCard from "./MediaPreviewCard.svelte";
   import Select, { type SelectOption } from "./ui/Select.svelte";
 
@@ -83,6 +84,13 @@
 
   let inputLooksSearch = $derived(
     !isUrlBatch && media.urlInput.trim().length > 0 && !isHttpUrl(media.urlInput.trim())
+  );
+
+  let isUninspectedPlaylistUrl = $derived(
+    !isUrlBatch &&
+      !media.currentPreview &&
+      !media.isLoadingInfo &&
+      isExplicitPlaylistUrl(media.urlInput)
   );
 
   let isPlaylist = $derived(Boolean(media.currentPreview?.is_playlist));
@@ -393,6 +401,27 @@
             {/if}
           </button>
         </div>
+      </div>
+    {/if}
+
+    <!-- Playlist Inspection Tip -->
+    {#if isUninspectedPlaylistUrl}
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-xl border border-indigo-400/25 bg-indigo-500/8 px-3.5 py-2.5 text-[11px] text-indigo-100/90">
+        <div class="flex items-start sm:items-center gap-2 min-w-0">
+          <ListMusic class="w-4 h-4 shrink-0 text-indigo-300 mt-0.5 sm:mt-0" />
+          <span>
+            <strong class="font-semibold text-white">Playlist detectada:</strong>
+            pulsa <strong class="font-semibold text-indigo-200">Inspeccionar</strong> para elegir pistas y descargarlas en paralelo más rápido.
+          </span>
+        </div>
+        <button
+          type="button"
+          onclick={handleInspect}
+          class="inline-flex items-center justify-center gap-1 rounded-lg border border-indigo-400/35 bg-indigo-500/18 hover:bg-indigo-500/28 px-2.5 py-1 text-[11px] font-semibold text-indigo-100 transition-colors cursor-pointer shrink-0"
+        >
+          <Search class="w-3 h-3" />
+          <span>Inspeccionar</span>
+        </button>
       </div>
     {/if}
 

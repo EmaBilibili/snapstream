@@ -19,6 +19,7 @@
   import { downloads, isActiveStatus } from "$lib/state/downloads.svelte";
   import { media } from "$lib/state/media.svelte";
   import type { DownloadItem } from "$lib/types";
+  import { deriveProcessingStageLabel } from "$lib/utils/format";
 
   interface Props {
     item: DownloadItem;
@@ -28,6 +29,10 @@
   let { item, onsearchalternative }: Props = $props();
   let isActive = $derived(isActiveStatus(item.status));
   let isPendingSync = $derived(item.status === "pending_sync");
+  let isPlaylistSpeed = $derived(item.speed.includes("Pista "));
+  let isPlaylistProcessing = $derived(
+    item.status === "processing" && (isPlaylistSpeed || (item.percent > 0 && item.percent < 95))
+  );
 
   let statusLabel = $derived.by(() => {
     switch (item.status) {
@@ -36,7 +41,10 @@
       case "downloading":
         return `${Math.round(item.percent)}%`;
       case "processing":
-        return item.mode === "audio" ? "Metadatos" : "Remux";
+        if (isPlaylistProcessing) {
+          return `${Math.round(item.percent)}%`;
+        }
+        return deriveProcessingStageLabel(item.speed);
       case "pending_sync":
         return "Esperando red";
       case "finished":
@@ -49,6 +57,23 @@
         return "Error";
     }
   });
+
+  let subtitleSpeed = $derived.by(() => {
+    const trimmed = item.speed.trim();
+    if (!trimmed) return "";
+    if (item.status === "processing" && !isPlaylistProcessing) {
+      return "";
+    }
+    return trimmed;
+  });
+
+  let progressWidth = $derived(
+    item.percent > 0
+      ? Math.min(100, item.percent)
+      : item.status === "processing" && !isPlaylistSpeed
+        ? 96
+        : 6
+  );
 </script>
 
 <article
@@ -116,14 +141,27 @@
               ? (item.quality || media.preferredAudioFormat).toUpperCase()
               : item.quality}
           </span>
-          {#if item.speed}
-            <span class={`font-tech ${isPendingSync ? "text-amber-300" : ""}`}>· {item.speed}</span>
+          {#if subtitleSpeed}
+            <span
+              class={`font-tech ${
+                isPendingSync
+                  ? "text-amber-300"
+                  : isPlaylistSpeed && isActive
+                    ? "text-indigo-200 font-medium"
+                    : ""
+              }`}
+            >
+              · {subtitleSpeed}
+            </span>
           {/if}
           {#if item.eta && isActive}
             <span class="font-tech">· ETA {item.eta}</span>
           {/if}
           {#if item.status === "skipped" && item.skippedReason}
             <span class="text-emerald-300">· {item.skippedReason}</span>
+          {/if}
+          {#if item.status === "finished" && item.filename && item.filename.includes("pistas descargadas")}
+            <span class="font-tech text-emerald-300">· {item.filename}</span>
           {/if}
         </div>
       </div>
@@ -236,7 +274,7 @@
     <div class="h-1.5 w-full overflow-hidden rounded-full bg-white/8">
       <div
         class="h-full bg-gradient-to-r from-indigo-500 to-violet-500 transition-all duration-300"
-        style={`width: ${item.status === "processing" ? 96 : Math.max(item.status === "queued" ? 6 : 0, Math.min(100, item.percent))}%`}
+        style={`width: ${progressWidth}%`}
       ></div>
     </div>
   {/if}

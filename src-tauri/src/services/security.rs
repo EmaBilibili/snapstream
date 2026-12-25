@@ -2,7 +2,8 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use url::{Host, Url};
 
 use crate::config::{
-    ALLOWED_AUDIO_FORMATS, ALLOWED_DISCOVER_COUNTRIES, ALLOWED_PLAYLIST_CATEGORIES,
+    ALLOWED_AUDIO_FORMATS, ALLOWED_COOKIES_BROWSERS, ALLOWED_DISCOVER_COUNTRIES,
+    ALLOWED_PLAYLIST_CATEGORIES,
 };
 use crate::error::{AppError, AppResult};
 
@@ -381,6 +382,32 @@ pub fn validate_numeric_id(raw: &str, label: &str) -> AppResult<String> {
     Ok(trimmed.to_string())
 }
 
+/// Validates an optional browser name for `yt-dlp --cookies-from-browser`.
+/// - `""` or `"auto"` -> `Ok(None)` (default: auto-detect only for private playlists)
+/// - `"none"` -> `Ok(Some("none"))` (explicitly disabled)
+/// - allowlisted browser (`chrome`, `chromium`, `brave`, `firefox`, `edge`, `vivaldi`, `opera`) -> `Ok(Some(browser))`
+pub fn validate_cookies_browser(raw: &str) -> AppResult<Option<String>> {
+    if raw.chars().any(char::is_control) {
+        return Err(AppError::InvalidInput(format!(
+            "Navegador de cookies no soportado: {raw}"
+        )));
+    }
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.is_empty() || lower == "auto" {
+        return Ok(None);
+    }
+    if lower == "none" {
+        return Ok(Some("none".to_string()));
+    }
+    if ALLOWED_COOKIES_BROWSERS.contains(&lower.as_str()) {
+        Ok(Some(lower))
+    } else {
+        Err(AppError::InvalidInput(format!(
+            "Navegador de cookies no soportado: {raw}"
+        )))
+    }
+}
+
 /// Sanitizes an optional custom metadata field (`custom_artist`, `custom_title`, `custom_album`):
 /// strips `\r`, `\n`, `\0` and control chars, trims whitespace, and enforces <= 180 chars.
 pub fn sanitize_custom_metadata_field(raw: Option<&str>) -> Option<String> {
@@ -568,6 +595,48 @@ mod tests {
             assert!(
                 validate_playlist_category(bad).is_err(),
                 "expected error for invalid category: {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn validates_cookies_browser_allowlist_strictly() {
+        assert_eq!(validate_cookies_browser("").unwrap(), None);
+        assert_eq!(validate_cookies_browser("   ").unwrap(), None);
+        assert_eq!(validate_cookies_browser("auto").unwrap(), None);
+        assert_eq!(validate_cookies_browser("AUTO").unwrap(), None);
+        assert_eq!(
+            validate_cookies_browser("none").unwrap().as_deref(),
+            Some("none")
+        );
+        assert_eq!(
+            validate_cookies_browser(" NONE ").unwrap().as_deref(),
+            Some("none")
+        );
+
+        for browser in [
+            "chrome", "chromium", "brave", "firefox", "edge", "vivaldi", "opera",
+        ] {
+            assert_eq!(
+                validate_cookies_browser(&browser.to_ascii_uppercase())
+                    .unwrap()
+                    .as_deref(),
+                Some(browser)
+            );
+        }
+
+        for bad in [
+            "safari",
+            "firefox:profile",
+            "chrome;rm -rf /",
+            "--exec=id",
+            "../firefox",
+            "brave\n",
+            "ie",
+        ] {
+            assert!(
+                validate_cookies_browser(bad).is_err(),
+                "expected error for invalid cookies_browser: {bad:?}"
             );
         }
     }
